@@ -90,12 +90,12 @@ Imagecaster Server запускает stable-diffusion.cpp и llama.cpp для �
 
 ## Что устанавливается
 
-**stable-diffusion.cpp** (`sdcpp`, по умолчанию). Сервер скачивает готовую сборку `sd-server` версии `master-1086-465adf3` под систему и видеокарту и проверяет sha256 каждого файла:
+**stable-diffusion.cpp** (`sdcpp`, по умолчанию). Сервер скачивает готовую сборку `sd-server` версии `master-1158-b3319c0` под систему и видеокарту и проверяет sha256 каждого файла:
 
 | Система | Видеокарта NVIDIA (`nvidia-smi -L`) | Другая видеокарта с Vulkan | Без видеокарты |
 |---|---|---|---|
 | Windows x64 | сборка CUDA 12 upstream + библиотеки CUDA (~0,9 ГБ) | сборка Vulkan upstream (есть `System32\vulkan-1.dll`) | сборка для процессора upstream |
-| Linux x64 | своя сборка CUDA 12.8 (`sdcpp-linux-x86_64-cuda.tar.gz` из релиза `sdcpp-465adf3` этого репозитория) | своя сборка Vulkan (есть `/dev/dri/renderD*` и `libvulkan.so.1`) | своя сборка для процессора |
+| Linux x64 | своя сборка CUDA 12.8 (`sdcpp-linux-x86_64-cuda.tar.gz` из релиза `sdcpp-b3319c0` этого репозитория) | своя сборка Vulkan (есть `/dev/dri/renderD*` и `libvulkan.so.1`) | своя сборка для процессора |
 | macOS arm64 | сборка upstream (Metal) | | |
 
 Свои Linux-сборки нужны потому, что сборки upstream требуют glibc 2.43 (Ubuntu 26.04) и не запускаются на Debian 13 и Ubuntu 24.04. Их собирает `.github/workflows/sdcpp.yml` (`tools/sdcpp-build.sh`, Ubuntu 22.04, glibc 2.35). Сам сервер выпускается только для этих трёх платформ (Windows x64, Linux x64, macOS arm64): для Linux arm64, macOS Intel и Windows arm64 сборки sd.cpp нет.

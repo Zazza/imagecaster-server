@@ -9,7 +9,7 @@ import (
 
 const (
 	SDCppBackendKey = "sdcpp"
-	SDCppVersion    = "master-1086-465adf3"
+	SDCppVersion    = "master-1158-b3319c0"
 	OnnxVersion     = "1.31.1"
 	SDCppDirLegacy  = "engines/sd-cpp"
 	onnxDir         = "engines/onnxruntime"

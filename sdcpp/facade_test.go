@@ -742,13 +742,25 @@ func TestImg2Img_Mapping(t *testing.T) {
 	}
 }
 
-func TestImg2Img_MossReferenceRejected(t *testing.T) {
+func TestImg2Img_MossReference(t *testing.T) {
 	e := newEnv(t)
+	init, ref := pngB64(t, 8, 8), pngB64(t, 8, 8)
 	m := model("sdxl_base.safetensors")
 	m["moss_reference"] = true
-	code, body := e.submit(t, jobBody("img2img", m, map[string]any{"prompt": "edit", "init_image": pngB64(t, 8, 8)}))
+	st, imgs, _ := e.run(t, jobBody("img2img", m, map[string]any{"prompt": "edit", "init_image": init, "ref_image": ref}))
+	require.Equal(t, statusCompleted, st["status"], st)
+	b := e.sd.imgGenBodies()[0]
+	assert.Equal(t, init, b["init_image"])
+	assert.Equal(t, []any{init, ref}, b["ref_images"])
+	assert.Len(t, imgs, 1)
+}
+
+func TestImg2Img_RefImageNeedsReferenceFlag(t *testing.T) {
+	e := newEnv(t)
+	m := model("sdxl_base.safetensors")
+	code, body := e.submit(t, jobBody("img2img", m, map[string]any{"prompt": "edit", "init_image": pngB64(t, 8, 8), "ref_image": pngB64(t, 8, 8)}))
 	require.Equal(t, http.StatusBadRequest, code, body)
-	assert.Contains(t, sub(t, body, "error")["message"], "Klein")
+	assert.Contains(t, sub(t, body, "error")["message"], "moss_reference")
 	assert.Empty(t, e.sd.imgGenBodies())
 }
 

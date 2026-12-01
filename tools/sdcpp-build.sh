@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 VARIANT="${1:?cuda|vulkan|cpu}"
 VULKAN_SDK_VERSION="1.4.363.1"
 VULKAN_SDK_SHA="b7867d8ca658563813af666f34b93db87f1b1c7d9d69d97e924c210c7ba33eb8"
-COMMIT="465adf3" # = config.SDCppVersion master-1086-465adf3
+COMMIT="b3319c0" # = config.SDCppVersion master-1158-b3319c0
 REPO="https://github.com/leejet/stable-diffusion.cpp.git"
 ARCHS="${SDCPP_ARCHS:-61;70;75;80;86;89;90;120}"
 SRC="dist/sdcpp-src"

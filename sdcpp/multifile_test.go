@@ -183,6 +183,7 @@ func TestModelArgs_MultiFile_Errors(t *testing.T) {
 		{"sdxl encoder without vae", "sdxl_base.safetensors", []string{d.animaTE}},
 		{"klein without modules", "flux3-image-klein-Q8_0", nil},
 		{"moss without modules", "moss_image_sft_bf16", nil},
+		{"moss vision projector not on disk", "moss_image_sft_bf16", []string{"qwen_3_4b.safetensors", "flux2-vae.safetensors", "moss.tokenizer.json", "mmproj-qwen35-9b-F16.gguf"}},
 		{"absolute encoder outside folders", "anima-aesthetic-v1.1", []string{outTE, d.animaVAE}},
 		{"absolute vae outside folders", "anima-aesthetic-v1.1", []string{d.animaTE, outVAE}},
 		{"absolute vae outside folders for sdxl", "sdxl_base.safetensors", []string{outVAE}},

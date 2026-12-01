@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+- stable-diffusion.cpp `master-1086-465adf3` → `master-1158-b3319c0` (upstream 2026-11-29): MOSS-Image edit LoRAs (2026-11-22), MOSS-Image inference optimisations (2026-11-13), FLUX.3 fused-QKV checkpoints and LoRA tensor-name fix (2026-11-26…29), runtime LoRAs on fp8/INT8 weights, MiniMax-H3 and Ming-Image families. Windows and macOS builds come from the upstream release; Linux builds from this repository's `sdcpp-b3319c0` release (built by the `sdcpp` workflow)
+- SD jobs: img2img with `model.moss_reference: true` is accepted again (was 400 «Moss edit is not available on sd.cpp»): the source picture goes to sd.cpp as `init_image` and as the first entry of `ref_images`, `params.ref_image` — as the second one (needs sd.cpp with MOSS-Image edit LoRA support, upstream 2026-11-22). `params.ref_image` without `klein_reference` or `moss_reference` still gives 400. An `mmproj` file among `model.modules` goes to `--llm_vision` as before. A module given by bare name that is in none of the model folders is now rejected with 400 `invalid_params` at submit (was: sd-server restarted with a path to a missing file and the job failed after the readiness timeout)
+
 ### Added
 - LoRA training modes: `POST /api/train/jobs` field `mode` — `full` (default, 2000 steps), `quick` (600), `continue` (400 steps from the person's current LoRA, `pretrained_lora_path`; file field `new_photos` — photos trained 3× more often), `retrain` (2000 from scratch on an existing person); continue/retrain take base, gender and display name from the person's card, `409 busy` while that person trains. Before replacing a LoRA the server keeps the previous version (`<data>/trainprev`, outside the LoRA folder); `POST /api/train/people/{name}/rollback` swaps current and previous (`409 no_previous`). Person card: `mode`, `rounds`, `photos_at`, `previous`. Photos per training: 10–100 (was 50)
 - LoRA training: `POST /api/train/faces` — every face in a photo (box, size, yaw, sharpness, ArcFace embedding, similarity to given reference embeddings) on the CPU, for checking photos before they go into a training set

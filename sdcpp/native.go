@@ -113,7 +113,7 @@ func (f *Facade) buildNative(ctx context.Context, p GenParams, img2img bool, m M
 	if img2img {
 		n["init_image"] = p.InitImage
 		n["strength"] = *p.DenoisingStrength
-		if m.KleinReference {
+		if m.KleinReference || m.MossReference {
 			refs := []string{p.InitImage}
 			if p.RefImage != "" {
 				refs = append(refs, p.RefImage)

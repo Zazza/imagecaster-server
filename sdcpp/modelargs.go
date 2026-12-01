@@ -128,6 +128,9 @@ func ModelArgs(cfg Config, checkpoint string, modules []string) ([]string, error
 				mp = filepath.Join(cfg.TokenizerDir, mp)
 			} else if cfg.TextEncoderDir != "" {
 				mp = filepath.Join(cfg.TextEncoderDir, mp)
+				if !fsutil.FileExists(mp) {
+					return nil, fmt.Errorf("module %q is not in the model, VAE, text encoder or tokenizer folder", m)
+				}
 			}
 		}
 		if !within(mp, cfg.VAEDir, cfg.TextEncoderDir, cfg.TokenizerDir, cfg.ModelsDir) {

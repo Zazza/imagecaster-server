@@ -90,12 +90,12 @@ Which folder: `--data` → the folder chosen at the first start (remembered in `
 
 ## What gets installed
 
-**stable-diffusion.cpp** (`sdcpp`, default). The server downloads a ready `sd-server` build of version `master-1086-465adf3` for the OS and graphics card and checks the sha256 of every file:
+**stable-diffusion.cpp** (`sdcpp`, default). The server downloads a ready `sd-server` build of version `master-1158-b3319c0` for the OS and graphics card and checks the sha256 of every file:
 
 | OS | NVIDIA card (`nvidia-smi -L`) | Other card with Vulkan | No graphics card |
 |---|---|---|---|
 | Windows x64 | upstream CUDA 12 build + CUDA libraries (~0.9 GB) | upstream Vulkan build (`System32\vulkan-1.dll` present) | upstream CPU build |
-| Linux x64 | own CUDA 12.8 build (`sdcpp-linux-x86_64-cuda.tar.gz` from release `sdcpp-465adf3` of this repository) | own Vulkan build (`/dev/dri/renderD*` and `libvulkan.so.1` present) | own CPU build |
+| Linux x64 | own CUDA 12.8 build (`sdcpp-linux-x86_64-cuda.tar.gz` from release `sdcpp-b3319c0` of this repository) | own Vulkan build (`/dev/dri/renderD*` and `libvulkan.so.1` present) | own CPU build |
 | macOS arm64 | upstream build (Metal) | | |
 
 Own Linux builds are needed because upstream builds require glibc 2.43 (Ubuntu 26.04) and do not start on Debian 13 or Ubuntu 24.04. They are built by `.github/workflows/sdcpp.yml` (`tools/sdcpp-build.sh`, Ubuntu 22.04, glibc 2.35). The server itself is released only for these three platforms (Windows x64, Linux x64, macOS arm64): there is no sd.cpp build for Linux arm64, Intel macOS or Windows arm64.

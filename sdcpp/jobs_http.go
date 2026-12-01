@@ -73,9 +73,6 @@ func (f *Facade) validate(req *jobRequest) error {
 		return err
 	}
 	if req.Kind == kindImg2Img {
-		if req.Model.MossReference {
-			return apiErr(http.StatusBadRequest, "invalid_params", "правка Moss недоступна на sd.cpp — используйте Klein (Moss edit is not available on sd.cpp, use Klein)")
-		}
 		if p.InitImage == "" {
 			return apiErr(http.StatusBadRequest, "invalid_params", "img2img needs params.init_image")
 		}
@@ -83,8 +80,8 @@ func (f *Facade) validate(req *jobRequest) error {
 			return apiErr(http.StatusBadRequest, "invalid_params", "decode init_image: %v", err)
 		}
 		if p.RefImage != "" {
-			if !req.Model.KleinReference {
-				return apiErr(http.StatusBadRequest, "invalid_params", "params.ref_image needs model.klein_reference")
+			if !req.Model.KleinReference && !req.Model.MossReference {
+				return apiErr(http.StatusBadRequest, "invalid_params", "params.ref_image needs model.klein_reference or model.moss_reference")
 			}
 			if _, _, err := imgb64.Check(p.RefImage, imageLimits); err != nil {
 				return apiErr(http.StatusBadRequest, "invalid_params", "decode ref_image: %v", err)
