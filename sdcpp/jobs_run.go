@@ -39,6 +39,7 @@ func (f *Facade) finish(j *job, status string, jerr *JobError, res *jobResult) {
 		s.mu.Unlock()
 		return
 	}
+	j.st.Preview = nil
 	j.st.Status = status
 	j.st.Error = jerr
 	j.params = GenParams{}

@@ -41,6 +41,7 @@ type HiresParams struct {
 }
 
 type GenParams struct {
+	LivePreview       *bool        `json:"live_preview,omitempty"`
 	Prompt            string       `json:"prompt"`
 	NegativePrompt    string       `json:"negative_prompt"`
 	Sampler           string       `json:"sampler"`
@@ -85,19 +86,30 @@ type JobProgress struct {
 	Steps int `json:"steps"`
 }
 
+type JobPreview struct {
+	FrameID    uint64 `json:"frame_id"`
+	Pass       int    `json:"pass"`
+	Step       int    `json:"step"`
+	TotalSteps int    `json:"total_steps"`
+	B64        string `json:"b64_json"`
+}
+
 type JobStatus struct {
-	ID         string      `json:"id"`
-	Kind       string      `json:"kind"`
-	Client     string      `json:"client"`
-	ClientRef  string      `json:"client_ref"`
-	Status     string      `json:"status"`
-	Position   int         `json:"position"`
-	Progress   JobProgress `json:"progress"`
-	Error      *JobError   `json:"error"`
-	CreatedAt  *time.Time  `json:"created_at"`
-	StartedAt  *time.Time  `json:"started_at"`
-	FinishedAt *time.Time  `json:"finished_at"`
-	ExpiresAt  *time.Time  `json:"expires_at"`
+	PreviewDisabled  bool        `json:"preview_disabled,omitempty"`
+	PreviewAvailable bool        `json:"preview_available"`
+	Preview          *JobPreview `json:"preview"`
+	ID               string      `json:"id"`
+	Kind             string      `json:"kind"`
+	Client           string      `json:"client"`
+	ClientRef        string      `json:"client_ref"`
+	Status           string      `json:"status"`
+	Position         int         `json:"position"`
+	Progress         JobProgress `json:"progress"`
+	Error            *JobError   `json:"error"`
+	CreatedAt        *time.Time  `json:"created_at"`
+	StartedAt        *time.Time  `json:"started_at"`
+	FinishedAt       *time.Time  `json:"finished_at"`
+	ExpiresAt        *time.Time  `json:"expires_at"`
 }
 
 type jobResult struct {
@@ -106,13 +118,14 @@ type jobResult struct {
 }
 
 type job struct {
-	st      JobStatus
-	model   ModelSpec
-	params  GenParams
-	kind    string
-	cancel  context.CancelFunc
-	ctx     context.Context
-	result  *jobResult
-	deleted bool
-	stashed []string
+	previewFrame uint64
+	st           JobStatus
+	model        ModelSpec
+	params       GenParams
+	kind         string
+	cancel       context.CancelFunc
+	ctx          context.Context
+	result       *jobResult
+	deleted      bool
+	stashed      []string
 }

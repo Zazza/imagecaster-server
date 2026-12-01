@@ -152,6 +152,17 @@ func (f *Facade) generate(ctx context.Context, j *job, m ModelSpec, p GenParams)
 	if err != nil {
 		return nil, nil, err
 	}
+	previewEnabled := p.LivePreview == nil || *p.LivePreview
+	f.jobs.mu.Lock()
+	j.st.PreviewDisabled = !previewEnabled
+	f.jobs.mu.Unlock()
+	if previewEnabled && f.fullVAEPreview(ctx) {
+		native["preview"] = "vae"
+		native["preview_interval"] = previewInterval
+		f.jobs.mu.Lock()
+		j.st.PreviewAvailable = true
+		f.jobs.mu.Unlock()
+	}
 	native["batch_count"] = p.BatchSize
 	seed := int64(-1)
 	if p.Seed != nil {
@@ -208,12 +219,15 @@ func (f *Facade) generate(ctx context.Context, j *job, m ModelSpec, p GenParams)
 }
 
 type nativeJob struct {
-	ID       string `json:"id"`
-	Status   string `json:"status"`
+	Preview  *JobPreview `json:"preview"`
+	ID       string      `json:"id"`
+	Status   string      `json:"status"`
 	Progress struct {
 		Completed *int   `json:"completed"`
 		Total     *int   `json:"total"`
 		Unit      string `json:"unit"`
+		Stage     string `json:"stage"`
+		Pass      int    `json:"pass"`
 	} `json:"progress"`
 	Result *struct {
 		Images []struct {
@@ -277,6 +291,7 @@ func (f *Facade) runNative(ctx context.Context, native map[string]any, j *job) (
 			step, steps = *nj.Progress.Completed, *nj.Progress.Total
 		}
 		f.jobs.markRunning(j, step, steps)
+		f.jobs.updatePreview(j, nj)
 		switch nj.Status {
 		case "completed":
 			imgs := []string{}

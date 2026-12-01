@@ -87,6 +87,7 @@ func (s *jobStore) restore() {
 			os.RemoveAll(dir)
 			continue
 		}
+		st.Preview = nil
 		if st.Status == statusCompleted {
 			if _, err := os.Stat(filepath.Join(dir, "result.json")); err != nil {
 				os.RemoveAll(dir)
@@ -138,6 +139,7 @@ func (s *jobStore) writeStatus(st JobStatus) {
 		return
 	}
 	st.Position = 0
+	st.Preview = nil
 	b, err := json.Marshal(st)
 	if err != nil {
 		return
