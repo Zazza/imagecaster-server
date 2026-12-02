@@ -2,12 +2,26 @@
 
 ## [Unreleased]
 
+## [2.1.2] — 2026-12-02
+
+### Added
+- Live image previews: job status carries `preview_available` and `preview` (`{frame_id, pass, step, total_steps, b64_json}`, or null). Native `vae` decoding is requested at every sampling step only when the engine advertises it; unsupported engines report unavailable without falling back to projection. The latest frame is held in memory (48 MiB base64, 8192 px per side, 64 MP), cleared after sampling and terminal status, never persisted. Costs a VAE decode and PNG encode per step
+
 ### Changed
 - stable-diffusion.cpp `master-1086-465adf3` → `master-1158-b3319c0` (upstream 2026-11-29): MOSS-Image edit LoRAs (2026-11-22), MOSS-Image inference optimisations (2026-11-13), FLUX.3 fused-QKV checkpoints and LoRA tensor-name fix (2026-11-26…29), runtime LoRAs on fp8/INT8 weights, MiniMax-H3 and Ming-Image families. Windows and macOS builds come from the upstream release; Linux builds from this repository's `sdcpp-b3319c0` release (built by the `sdcpp` workflow)
 - SD jobs: img2img with `model.moss_reference: true` is accepted again (was 400 «Moss edit is not available on sd.cpp»): the source picture goes to sd.cpp as `init_image` and as the first entry of `ref_images`, `params.ref_image` — as the second one (needs sd.cpp with MOSS-Image edit LoRA support, upstream 2026-11-22). `params.ref_image` without `klein_reference` or `moss_reference` still gives 400. An `mmproj` file among `model.modules` goes to `--llm_vision` as before. A module given by bare name that is in none of the model folders is now rejected with 400 `invalid_params` at submit (was: sd-server restarted with a path to a missing file and the job failed after the readiness timeout)
 
+### Fixed
+- Model download: a 401 or 403 from civitai.com is reported as «this model on Civitai requires login; download it manually from civitai.com or choose another model» instead of a bare «download failed: status 401» (imagecaster issue #5). Civitai started requiring login for some models the catalog links to (riMix Ω v2, HDR_Photography); the Imagecaster catalog now downloads them and two more from Hugging Face mirrors with the same SHA256 — `epicrealismXL_pureFix` has no mirror and stays on Civitai
+
+## [2.1.1] — 2026-11-22
+
+### Fixed
+- ONNX Runtime is downloaded from `registry.npmmirror.com` (the GitHub release download was failing); archives are verified against the pinned SHA-256 of the original releases, a different file is rejected before extraction. The runtime version is unchanged
+
+## [2.1.0] — 2026-11-21
+
 ### Added
-- Live image previews: job status carries `preview_available` and `preview` (`{frame_id, pass, step, total_steps, b64_json}`, or null). Native `vae` decoding is requested at every sampling step only when the engine advertises it; unsupported engines report unavailable without falling back to projection. The latest frame is held in memory (48 MiB base64, 8192 px per side, 64 MP), cleared after sampling and terminal status, never persisted. Costs a VAE decode and PNG encode per step
 - LoRA training modes: `POST /api/train/jobs` field `mode` — `full` (default, 2000 steps), `quick` (600), `continue` (400 steps from the person's current LoRA, `pretrained_lora_path`; file field `new_photos` — photos trained 3× more often), `retrain` (2000 from scratch on an existing person); continue/retrain take base, gender and display name from the person's card, `409 busy` while that person trains. Before replacing a LoRA the server keeps the previous version (`<data>/trainprev`, outside the LoRA folder); `POST /api/train/people/{name}/rollback` swaps current and previous (`409 no_previous`). Person card: `mode`, `rounds`, `photos_at`, `previous`. Photos per training: 10–100 (was 50)
 - LoRA training: `POST /api/train/faces` — every face in a photo (box, size, yaw, sharpness, ArcFace embedding, similarity to given reference embeddings) on the CPU, for checking photos before they go into a training set
 - LoRA training: a person's display name — `display_name` in the person card and in `GET /api/train/people`, form field `display_name` on `POST /api/train/jobs`, `POST /api/train/people/{name}/display` `{display_name, replace}` (up to 40 characters, empty removes it; the name keeps the spelling it already has on the person's other LoRAs; one LoRA per name and base, queued and running trainings included — `409 display_taken`, `replace: true` (form field `display_replace=1` when training) moves the name); rename keeps it

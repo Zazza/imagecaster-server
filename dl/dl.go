@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	urlpkg "net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -43,10 +44,31 @@ func (o Options) say(msg string) {
 
 type StatusError struct {
 	Code int
+	URL  string
 }
 
 func (e *StatusError) Error() string {
+	if hint := authHint(e.URL, e.Code); hint != "" {
+		return hint
+	}
 	return fmt.Sprintf("download failed: status %d", e.Code)
+}
+
+func authHint(url string, code int) string {
+	if code != http.StatusUnauthorized && code != http.StatusForbidden {
+		return ""
+	}
+	host := strings.ToLower(url)
+	if u, err := urlpkg.Parse(url); err == nil {
+		host = u.Host
+	}
+	if host != "civitai.com" && host != "www.civitai.com" {
+		return ""
+	}
+	if code == http.StatusUnauthorized {
+		return "download failed: status 401 — this model on Civitai requires login; download it manually from civitai.com or choose another model"
+	}
+	return "download failed: status 403 — Civitai refused the download (login required or model unavailable); download it manually from civitai.com or choose another model"
 }
 
 var ErrChecksum = errors.New("sha256 mismatch")
@@ -127,7 +149,7 @@ func fetch(ctx context.Context, url, part string, have int64, o Options) error {
 		removeQuiet(metaPath(part))
 		return fmt.Errorf("download failed: status %d, partial file discarded; run the download again", resp.StatusCode)
 	default:
-		return &StatusError{Code: resp.StatusCode}
+		return &StatusError{Code: resp.StatusCode, URL: url}
 	}
 
 	h := sha256.New()

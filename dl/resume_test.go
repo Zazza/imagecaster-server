@@ -188,3 +188,23 @@ func TestResumeStallAborts(t *testing.T) {
 	err := Resume(context.Background(), srv.URL, filepath.Join(t.TempDir(), "f.part"), Options{Stall: 50 * time.Millisecond})
 	require.ErrorIs(t, err, ErrStalled)
 }
+
+func TestStatusErrorCivitaiHint(t *testing.T) {
+	tests := []struct {
+		name string
+		url  string
+		code int
+		want string
+	}{
+		{"civitai 401", "https://civitai.com/api/download/models/2811854", http.StatusUnauthorized, "requires login"},
+		{"civitai 403", "https://civitai.com/api/download/models/2811854", http.StatusForbidden, "refused the download"},
+		{"hf 401 no hint", "https://huggingface.co/x/y/resolve/main/a.safetensors", http.StatusUnauthorized, "status 401"},
+		{"civitai 404 no hint", "https://civitai.com/api/download/models/2811854", http.StatusNotFound, "status 404"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := (&StatusError{Code: tt.code, URL: tt.url}).Error()
+			assert.Contains(t, got, tt.want)
+		})
+	}
+}
