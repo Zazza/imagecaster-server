@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"imagecaster-server/config"
+	sdgpu "imagecaster-server/gpu"
 	"imagecaster-server/llamacpp"
 	"imagecaster-server/sdcpp"
 )
@@ -123,4 +124,34 @@ func TestWaitHealthy(t *testing.T) {
 	require.NoError(t, waitHealthy(context.Background(), srv.URL, 5*time.Second))
 	assert.GreaterOrEqual(t, n.Load(), int32(3))
 	assert.Error(t, waitHealthy(context.Background(), "http://127.0.0.1:1/health", 300*time.Millisecond))
+}
+
+type fakeVRAM struct{ free atomic.Int32 }
+
+func (f *fakeVRAM) Refresh() sdgpu.GPUInfo { return sdgpu.GPUInfo{MemoryFree: int(f.free.Load())} }
+
+func TestEvictorWaitsForVRAMToSettle(t *testing.T) {
+	u := &countUnloader{}
+	v := &fakeVRAM{}
+	v.free.Store(2000) // LLM still resident right after «unloaded»
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		v.free.Store(7000) // driver releases the memory
+	}()
+	started := time.Now()
+	llmEvictorWithVRAM(u, func() int { return 15876 }, 11000, v)(context.Background(), 9000)
+	assert.Equal(t, int32(1), u.n.Load())
+	assert.GreaterOrEqual(t, time.Since(started), 250*time.Millisecond, "must wait for the free VRAM, not return at «unloaded»")
+}
+
+func TestEvictorSettleTimesOut(t *testing.T) {
+	u := &countUnloader{}
+	v := &fakeVRAM{}
+	v.free.Store(1000)
+	uctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	llmEvictorWithVRAM(u, func() int { return 15876 }, 11000, v)(uctx, 9000)
+	assert.Less(t, time.Since(started), 3*time.Second, "gives up on the caller's deadline, does not hang")
+	assert.Equal(t, int32(1), u.n.Load())
 }

@@ -45,8 +45,9 @@ func imageSize(t *testing.T, s string) (int, int) {
 }
 
 type fakeJob struct {
-	id    string
-	batch int
+	id     string
+	batch  int
+	failed bool
 }
 
 type fakeSD struct {
@@ -63,6 +64,10 @@ type fakeSD struct {
 	loras    []map[string]any
 
 	hold atomic.Bool
+
+	unload404    atomic.Bool
+	computeFails atomic.Int32
+	unloadCalls  atomic.Int32
 }
 
 func newFakeSD(t *testing.T) *fakeSD {
@@ -73,7 +78,7 @@ func newFakeSD(t *testing.T) *fakeSD {
 	mux.HandleFunc("GET /sdcpp/v1/jobs/{id}", f.handleJob)
 	mux.HandleFunc("POST /sdcpp/v1/jobs/{id}/cancel", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, map[string]any{}) })
 	mux.HandleFunc("POST /sdcpp/v1/upscale", f.handleUpscale)
-	mux.HandleFunc("POST /sdcpp/v1/models/unload", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, map[string]any{}) })
+	mux.HandleFunc("POST /sdcpp/v1/models/unload", f.handleUnload)
 	mux.HandleFunc("GET /sdcpp/v1/capabilities", f.handleCapabilities)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("fake sd-server: unexpected request %s %s", r.Method, r.URL.Path)
@@ -104,7 +109,12 @@ func (f *fakeSD) handleImgGen(w http.ResponseWriter, r *http.Request) {
 		batch = int(v)
 	}
 	id := fmt.Sprintf("job_%d", len(f.bodies))
-	f.jobs[id] = &fakeJob{id: id, batch: batch}
+	failed := false
+	if f.computeFails.Load() > 0 {
+		f.computeFails.Add(-1)
+		failed = true
+	}
+	f.jobs[id] = &fakeJob{id: id, batch: batch, failed: failed}
 	writeJSON(w, http.StatusAccepted, map[string]any{"id": id, "status": "queued"})
 }
 
@@ -127,6 +137,10 @@ func (f *fakeSD) handleJob(w http.ResponseWriter, r *http.Request) {
 	}
 	if f.hold.Load() {
 		writeJSON(w, http.StatusOK, map[string]any{"id": job.id, "status": "generating"})
+		return
+	}
+	if job.failed {
+		writeJSON(w, http.StatusOK, map[string]any{"id": job.id, "status": "failed", "error": map[string]any{"code": "sd_failed", "message": "sd.cpp: line 61, column 14: diffusion compute failed"}})
 		return
 	}
 	images := make([]map[string]any, job.batch)
@@ -831,6 +845,84 @@ func TestLoadTimeoutDoesNotRestartAgain(t *testing.T) {
 	assert.Len(t, e.rs.Calls(), 1)
 }
 
+func (f *fakeSD) handleUnload(w http.ResponseWriter, r *http.Request) {
+	f.unloadCalls.Add(1)
+	if f.unload404.Load() {
+		http.NotFound(w, r)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+func TestComputeFailedRetriesOnceWithOffload(t *testing.T) {
+	e := newEnv(t, func(c *Config) { c.ReadyTimeout = 50 * time.Millisecond })
+	e.sd.set(func(f *fakeSD) { f.computeFails.Store(1) })
+	st, _, _ := e.run(t, txt(map[string]any{"prompt": "p"}))
+	require.Equal(t, statusCompleted, st["status"], st)
+	calls := e.rs.Calls()
+	require.GreaterOrEqual(t, len(calls), 2)
+	last := calls[len(calls)-1]
+	assert.Contains(t, last, "--offload-to-cpu", "retry restarts the engine with offload: %v", last)
+	e.f.mu.Lock()
+	off := e.f.cfg.Offloaded
+	e.f.mu.Unlock()
+	assert.True(t, off["sdxl_base.safetensors"], off)
+	e.sd.set(func(f *fakeSD) { assert.Len(t, f.bodies, 2, "one retry") })
+}
+
+func TestComputeFailedTwiceWithOffloadFails(t *testing.T) {
+	e := newEnv(t, func(c *Config) { c.ReadyTimeout = 50 * time.Millisecond })
+	e.sd.set(func(f *fakeSD) { f.computeFails.Store(5) })
+	st, _, _ := e.run(t, txt(map[string]any{"prompt": "p"}))
+	require.Equal(t, statusFailed, st["status"], st)
+	e.sd.set(func(f *fakeSD) { assert.Len(t, f.bodies, 2, "no second retry") })
+}
+
+func TestUnloadResetsOffload(t *testing.T) {
+	e := newEnv(t, func(c *Config) { c.ReadyTimeout = 50 * time.Millisecond })
+	e.sd.set(func(f *fakeSD) { f.computeFails.Store(1) })
+	st, _, _ := e.run(t, txt(map[string]any{"prompt": "p"}))
+	require.Equal(t, statusCompleted, st["status"], st)
+	rec := e.do(t, http.MethodPost, "/unload", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	e.f.mu.Lock()
+	off := e.f.cfg.Offloaded
+	e.f.mu.Unlock()
+	assert.False(t, off["sdxl_base.safetensors"], off)
+}
+
+func TestUnloadNotFoundRestartsServer(t *testing.T) {
+	e := newEnv(t, func(c *Config) { c.ReadyTimeout = 50 * time.Millisecond })
+	e.rs.setHook(func() { e.sd.set(func(f *fakeSD) { f.unload404.Store(true) }) })
+	st, _, _ := e.run(t, txt(map[string]any{"prompt": "p"}))
+	require.Equal(t, statusCompleted, st["status"], st)
+	rec := e.do(t, http.MethodPost, "/unload", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, 2, len(e.rs.Calls()), "sd-server restarted with base args to unload")
+	e.f.mu.Lock()
+	loaded, args, byRestart := e.f.loadedName, e.f.args, e.f.cfg.UnloadByRestart
+	e.f.mu.Unlock()
+	assert.Empty(t, loaded)
+	assert.Nil(t, args)
+	assert.True(t, byRestart, "route missing: later unloads skip the probe")
+	rec = e.do(t, http.MethodPost, "/unload", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, 2, len(e.rs.Calls()), "nothing loaded: no second restart")
+}
+
+func TestUnloadRoutePresentDoesNotRestart(t *testing.T) {
+	e := newEnv(t, func(c *Config) { c.ReadyTimeout = 50 * time.Millisecond })
+	st, _, _ := e.run(t, txt(map[string]any{"prompt": "p"}))
+	require.Equal(t, statusCompleted, st["status"], st)
+	rec := e.do(t, http.MethodPost, "/unload", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, 1, len(e.rs.Calls()), "only the model load, no restart for unload")
+	e.f.mu.Lock()
+	byRestart := e.f.cfg.UnloadByRestart
+	e.f.mu.Unlock()
+	assert.False(t, byRestart)
+}
+
 func TestUnloadClearsPendingLoad(t *testing.T) {
 	e := newEnv(t, func(c *Config) { c.ReadyTimeout = 50 * time.Millisecond })
 	e.rs.setHook(func() { e.sd.set(func(f *fakeSD) { f.notReady = 1 << 30 }) })
@@ -902,4 +994,80 @@ func TestUnloadModelWaitsForGenerationAndHonoursContext(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("UnloadModel did not return after generation finished")
 	}
+}
+
+func TestOffloadIsPerCheckpoint(t *testing.T) {
+	e := newEnv(t, func(c *Config) { c.ReadyTimeout = 50 * time.Millisecond })
+	e.sd.set(func(f *fakeSD) { f.computeFails.Store(1) })
+	st, _, _ := e.run(t, txt(map[string]any{"prompt": "p"}))
+	require.Equal(t, statusCompleted, st["status"], st)
+	// another model (the anatomy check's Klein) — must NOT get the flag:
+	// offload that helps one model aborts another at the VAE decode
+	st, _, _ = e.run(t, jobBody("txt2img", model("flux1-dev.gguf"), map[string]any{"prompt": "p"}))
+	require.Equal(t, statusCompleted, st["status"], st)
+	calls := e.rs.Calls()
+	assert.NotContains(t, calls[len(calls)-1], "--offload-to-cpu", "other model runs without offload")
+	// back to the first model — the flag is still there for it
+	st, _, _ = e.run(t, txt(map[string]any{"prompt": "p"}))
+	require.Equal(t, statusCompleted, st["status"], st)
+	calls = e.rs.Calls()
+	assert.Contains(t, calls[len(calls)-1], "--offload-to-cpu", "own model keeps the flag across the switch: %v", calls[len(calls)-1])
+}
+
+func TestEngineCrashRetriesOnce(t *testing.T) {
+	e := newEnv(t, func(c *Config) { c.ReadyTimeout = 2 * time.Second; c.PollInterval = 5 * time.Millisecond })
+	// the first restart is the model load before the job; the engine crashes
+	// under the job, and the second restart (the retry) brings it back
+	restarts := 0
+	e.rs.setHook(func() {
+		restarts++
+		if restarts >= 2 {
+			e.sd.set(func(f *fakeSD) { f.crash = false })
+		}
+	})
+	e.sd.set(func(f *fakeSD) { f.crash = true })
+	st, _, _ := e.run(t, txt(map[string]any{"prompt": "p"}))
+	assert.Equal(t, statusCompleted, st["status"], "retry after the engine restart completes: %v", st)
+	e.sd.set(func(f *fakeSD) { assert.Len(t, f.bodies, 2, "one submit, one retry") })
+}
+
+func TestEngineCrashTwiceStillFails(t *testing.T) {
+	e := newEnv(t, func(c *Config) { c.ReadyTimeout = 2 * time.Second; c.PollInterval = 5 * time.Millisecond })
+	e.sd.set(func(f *fakeSD) { f.crash = true })
+	st, _, _ := e.run(t, txt(map[string]any{"prompt": "p"}))
+	assert.Equal(t, statusFailed, st["status"], st)
+	e.sd.set(func(f *fakeSD) { assert.Len(t, f.bodies, 2, "no second retry") })
+}
+
+func TestShrinkSize(t *testing.T) {
+	tests := []struct{ w, h, nw, nh int }{
+		{1024, 1536, 768, 1152},
+		{832, 1216, 624, 912},
+		{512, 512, 384, 384},
+		{16, 16, 16, 16},
+		{0, 0, 0, 0},
+	}
+	for _, tt := range tests {
+		nw, nh := shrinkSize(tt.w, tt.h)
+		assert.Equal(t, tt.nw, nw, "w for %dx%d", tt.w, tt.h)
+		assert.Equal(t, tt.nh, nh, "h for %dx%d", tt.w, tt.h)
+	}
+}
+
+func TestEngineCrashRetryShrinksFrame(t *testing.T) {
+	e := newEnv(t, func(c *Config) { c.ReadyTimeout = 2 * time.Second; c.PollInterval = 5 * time.Millisecond })
+	restarts := 0
+	e.rs.setHook(func() {
+		restarts++
+		if restarts >= 2 {
+			e.sd.set(func(f *fakeSD) { f.crash = false })
+		}
+	})
+	e.sd.set(func(f *fakeSD) { f.crash = true })
+	st, imgs, info := e.run(t, jobBody("txt2img", model("sdxl_base.safetensors"), map[string]any{"prompt": "p", "width": 1024, "height": 1536}))
+	require.Equal(t, statusCompleted, st["status"], st)
+	_ = imgs
+	require.NotNil(t, info)
+	assert.Equal(t, float64(768), info["width"], "retry ran at the shrunk size: %v", info)
+	assert.Equal(t, float64(1152), info["height"])
 }

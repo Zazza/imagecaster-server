@@ -569,10 +569,31 @@ func (f *Facade) UnloadIdle(ctx context.Context) error {
 		return err
 	}
 	for _, id := range loaded {
-		f.mu.Lock()
-		busy := f.active[id] > 0
-		f.mu.Unlock()
-		if busy {
+		// A busy model is waited for when the caller brought a deadline (the
+		// SD evictor needs the VRAM before the job starts, and a skipped
+		// unload leaves the two racing for it); callers without a deadline
+		// keep the old behaviour and skip it.
+		for {
+			f.mu.Lock()
+			busy := f.active[id] > 0
+			f.mu.Unlock()
+			if !busy {
+				break
+			}
+			if _, bounded := ctx.Deadline(); !bounded {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+		if busy := func() bool {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.active[id] > 0
+		}(); busy {
 			continue
 		}
 		if err := f.router.Unload(ctx, id); err != nil {

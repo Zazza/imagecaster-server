@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 )
@@ -119,11 +120,32 @@ func (f *Facade) runJob(j *job) {
 	var imgs []string
 	var info map[string]any
 	var err error
-	if j.kind == kindUpscale {
-		s.markRunning(j, 0, 0)
-		imgs, info, err = f.upscale(ctx, params)
-	} else {
+	runOnce := func() {
+		if j.kind == kindUpscale {
+			s.markRunning(j, 0, 0)
+			imgs, info, err = f.upscale(ctx, params)
+			return
+		}
 		imgs, info, err = f.generate(ctx, j, model, params.withDefaults())
+	}
+	runOnce()
+	if err != nil && ctx.Err() == nil && j.kind != kindUpscale && isEngineCrash(err) {
+		// sd-server died under the job: ggml aborts on a CUDA allocation
+		// error instead of answering, which is an out-of-memory at the
+		// sampling buffer or the VAE decode. The same size would die again,
+		// so the retry runs at a smaller size (the process manager has
+		// restarted the engine by then). Any model, any card.
+		params.Width, params.Height = shrinkSize(params.Width, params.Height)
+		log.Printf("[sdcpp] job %s: %v; retrying once after the engine restart at %dx%d", j.st.ID, err, params.Width, params.Height)
+		// the process manager is restarting the engine right now; wait for it
+		// to listen before anything is submitted again
+		f.unloadModel(context.WithoutCancel(ctx))
+		if werr := f.waitReady(ctx); werr != nil {
+			log.Printf("[sdcpp] job %s: engine not back after the crash: %v", j.st.ID, werr)
+		} else {
+			s.markRunning(j, 0, 0)
+			runOnce()
+		}
 	}
 	s.mu.Lock()
 	if s.running == j.st.ID {
@@ -152,4 +174,21 @@ func (j *job) stop() {
 	if j.cancel != nil {
 		j.cancel()
 	}
+}
+
+const crashShrink = 0.75
+
+// shrinkSize scales a frame down by crashShrink to multiples of 16; a size
+// that cannot shrink stays as it is (the retry then fails for real).
+func shrinkSize(w, h int) (int, int) {
+	if w <= 0 || h <= 0 {
+		return w, h
+	}
+	nw, nh := int(float64(w)*crashShrink), int(float64(h)*crashShrink)
+	nw = int(nw/16) * 16
+	nh = int(nh/16) * 16
+	if nw < 16 || nh < 16 || (nw >= w && nh >= h) {
+		return w, h
+	}
+	return nw, nh
 }

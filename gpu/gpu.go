@@ -130,6 +130,14 @@ func (gm *GPUMonitor) Info() GPUInfo {
 	return gm.info
 }
 
+// Refresh takes a fresh nvidia-smi reading and returns it; the background
+// poll runs every few seconds, so a caller that must know the VRAM right now
+// (the SD evictor after unloading an LLM) cannot rely on Info().
+func (gm *GPUMonitor) Refresh() GPUInfo {
+	gm.poll(context.Background())
+	return gm.Info()
+}
+
 func parseNvidiaSMI(output string) (GPUInfo, bool) {
 	for _, line := range strings.Split(output, "\n") {
 		line = strings.TrimSpace(line)

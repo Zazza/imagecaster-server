@@ -61,7 +61,7 @@ func (f *Facade) ensureModel(ctx context.Context, m ModelSpec) error {
 	same := f.args != nil && slices.Equal(args, f.args)
 	f.mu.Unlock()
 	if !same {
-		if err := f.load(ctx, args); err != nil {
+		if err := f.load(ctx, args, m.Checkpoint); err != nil {
 			return err
 		}
 	}
@@ -72,8 +72,35 @@ func (f *Facade) ensureModel(ctx context.Context, m ModelSpec) error {
 	return nil
 }
 
-func (f *Facade) load(ctx context.Context, args []string) error {
+func (f *Facade) load(ctx context.Context, args []string, checkpoint string) error {
+	return f.loadWith(ctx, args, checkpoint, f.isOffloaded(checkpoint))
+}
+
+// loadOffloaded restarts sd-server with --offload-to-cpu for the same model:
+// weights live in RAM and stream into VRAM under the engine's own budget, so
+// a run buffer fits that did not. Used as the retry after «diffusion compute
+// failed». Per checkpoint: it stays for that model across model switches
+// until the next unload, and other models run without it.
+func (f *Facade) loadOffloaded(ctx context.Context, args []string, checkpoint string) error {
+	return f.loadWith(ctx, args, checkpoint, true)
+}
+
+const offloadFlag = "--offload-to-cpu"
+
+func offloadedArgs(args []string) []string {
+	for _, a := range args {
+		if a == offloadFlag {
+			return args
+		}
+	}
+	return append(slices.Clone(args), offloadFlag)
+}
+
+func (f *Facade) loadWith(ctx context.Context, args []string, checkpoint string, offload bool) error {
 	full := append(slices.Clone(f.cfg.BaseArgs), args...)
+	if offload {
+		full = offloadedArgs(full)
+	}
 	f.mu.Lock()
 	f.args = nil
 	f.loadedName = ""
@@ -94,6 +121,12 @@ func (f *Facade) load(ctx context.Context, args []string) error {
 		}
 		if err := f.restart.RestartWithArgs(full); err != nil {
 			return apiErr(http.StatusBadGateway, "sd_failed", "restart sd-server: %v", err)
+		}
+		if offload && checkpoint != "" {
+			if f.cfg.Offloaded == nil {
+				f.cfg.Offloaded = map[string]bool{}
+			}
+			f.cfg.Offloaded[checkpoint] = true
 		}
 		f.mu.Lock()
 		f.pending, f.pendingAt = slices.Clone(args), time.Now()
@@ -137,4 +170,10 @@ func (f *Facade) waitReady(ctx context.Context) error {
 		case <-t.C:
 		}
 	}
+}
+
+func (f *Facade) isOffloaded(checkpoint string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cfg.Offloaded[checkpoint]
 }

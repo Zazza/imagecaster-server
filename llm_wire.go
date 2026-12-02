@@ -11,6 +11,7 @@ import (
 
 	"imagecaster-server/api"
 	"imagecaster-server/config"
+	sdgpu "imagecaster-server/gpu"
 	"imagecaster-server/installer"
 	"imagecaster-server/llamacpp"
 	"imagecaster-server/probe"
@@ -111,15 +112,54 @@ type idleUnloader interface {
 	UnloadIdle(ctx context.Context) error
 }
 
+type vramReader interface {
+	Refresh() sdgpu.GPUInfo
+}
+
 func llmEvictor(u idleUnloader, budget func() int, llmWeightMB int) func(context.Context, int) {
+	return llmEvictorWithVRAM(u, budget, llmWeightMB, nil)
+}
+
+// llmEvictorWithVRAM unloads idle LLMs before an SD job and, when a GPU
+// monitor is given, waits until the SD weight fits the budget by the
+// monitor's own numbers — the router's «unloaded» answer comes before the
+// driver has actually released the memory, and an SD job that starts in
+// that window fails its run-buffer allocation.
+func llmEvictorWithVRAM(u idleUnloader, budget func() int, llmWeightMB int, gm vramReader) func(context.Context, int) {
 	return func(ctx context.Context, sdWeightMB int) {
-		if b := budget(); b > 0 && sdWeightMB+llmWeightMB <= b {
+		b := budget()
+		if b > 0 && sdWeightMB+llmWeightMB <= b {
 			return
 		}
-		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		// The unload itself must finish even if the SD job is cancelled while
+		// waiting — half-unloaded models stay in VRAM; the wait for the VRAM
+		// to settle follows the job's deadline.
+		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
 		defer cancel()
 		if err := u.UnloadIdle(uctx); err != nil {
 			log.Printf("[llamacpp] unload before SD job: %v", err)
+		}
+		if gm == nil || b <= 0 {
+			return
+		}
+		need := b - sdWeightMB
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		wctx, wcancel := context.WithTimeout(ctx, 60*time.Second)
+		defer wcancel()
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			if free := gm.Refresh().MemoryFree; free > 0 && free >= need {
+				return
+			}
+			select {
+			case <-wctx.Done():
+				log.Printf("[llamacpp] VRAM did not settle before SD job: free %d MB, want >= %d MB", gm.Refresh().MemoryFree, need)
+				return
+			case <-ticker.C:
+			}
 		}
 	}
 }

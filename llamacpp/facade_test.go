@@ -590,3 +590,58 @@ func TestRequestsWaitWhileRouterRestarts(t *testing.T) {
 	close(finish)
 	assert.Equal(t, 200, <-done)
 }
+
+func TestUnloadIdleWaitsForBusyModelWhenBounded(t *testing.T) {
+	e := newFacadeEnv(t)
+	inside := make(chan struct{})
+	release := make(chan struct{})
+	e.fr.chatHook = func() {
+		close(inside)
+		<-release
+	}
+	done := make(chan *httptest.ResponseRecorder)
+	go func() {
+		done <- e.do(t, http.MethodPost, "/api/chat", `{"model":"`+qwen+`","messages":[{"role":"user","content":"hi"}],"stream":false}`)
+	}()
+	<-inside
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() { finished <- e.f.UnloadIdle(ctx) }()
+	select {
+	case <-finished:
+		t.Fatal("returned while the request was still in flight")
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(release)
+	require.Equal(t, 200, (<-done).Code)
+	select {
+	case err := <-finished:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("did not unload after the request finished")
+	}
+	assert.Equal(t, []string{e.id(qwen)}, e.fr.unloads, "waited, then unloaded")
+}
+
+func TestUnloadIdleBoundedGivesUpOnDeadline(t *testing.T) {
+	e := newFacadeEnv(t)
+	inside := make(chan struct{})
+	release := make(chan struct{})
+	e.fr.chatHook = func() {
+		close(inside)
+		<-release
+	}
+	done := make(chan *httptest.ResponseRecorder)
+	go func() {
+		done <- e.do(t, http.MethodPost, "/api/chat", `{"model":"`+qwen+`","messages":[{"role":"user","content":"hi"}],"stream":false}`)
+	}()
+	<-inside
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	err := e.f.UnloadIdle(ctx)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Empty(t, e.fr.unloads, "gave up without unloading under the request")
+	close(release)
+	require.Equal(t, 200, (<-done).Code)
+}

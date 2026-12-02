@@ -3,6 +3,7 @@ package sdcpp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"imagecaster-server/imgb64"
 	"log"
 	"math/rand/v2"
@@ -173,6 +174,18 @@ func (f *Facade) generate(ctx context.Context, j *job, m ModelSpec, p GenParams)
 	}
 	native["seed"] = seed
 	imgs, err := f.runNative(ctx, native, j)
+	if err != nil && ctx.Err() == nil {
+		switch {
+		case isComputeFailed(err) && !f.isOffloaded(m.Checkpoint):
+			log.Printf("[sdcpp] job %s: %v; retrying once with --offload-to-cpu", j.st.ID, err)
+			f.unloadModel(context.WithoutCancel(ctx))
+			if args, aerr := f.checkModel(m); aerr == nil {
+				if err2 := f.loadOffloaded(ctx, args, m.Checkpoint); err2 == nil {
+					imgs, err = f.runNative(ctx, native, j)
+				}
+			}
+		}
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -338,4 +351,23 @@ func (f *Facade) cancelNative(id string) {
 	if _, _, err := f.do(context.Background(), http.MethodPost, "/sdcpp/v1/jobs/"+id+"/cancel", nil, 10*time.Second); err != nil {
 		log.Printf("[sdcpp] cancel %s: %v", id, err)
 	}
+}
+
+func isComputeFailed(err error) bool {
+	var ae *apiError
+	if !errors.As(err, &ae) {
+		return false
+	}
+	return ae.code == "sd_failed" && strings.Contains(ae.msg, "compute failed")
+}
+
+// isEngineCrash reports a failure that means sd-server died under the job
+// (ggml aborts on a CUDA allocation error instead of answering): the process
+// manager restarts it, and the job can run again.
+func isEngineCrash(err error) bool {
+	var ae *apiError
+	if !errors.As(err, &ae) {
+		return false
+	}
+	return ae.code == "sd_failed" && strings.Contains(ae.msg, "unavailable while generating")
 }

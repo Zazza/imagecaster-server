@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +56,17 @@ type Config struct {
 	JobsDir        string
 	JobTTL         time.Duration
 	Now            func() time.Time
+
+	// UnloadByRestart is set once sd.cpp turns out to have no unload route
+	// (upstream removed it in #2404): unloading then means restarting the
+	// process with its base args.
+	UnloadByRestart bool
+	// Offloaded holds the checkpoints that needed --offload-to-cpu (the
+	// retry after «diffusion compute failed»). The flag is per model: it
+	// stays for that checkpoint across model switches until the next
+	// unload, and other models run without it — offload helps one model
+	// fit and makes another abort at the VAE decode.
+	Offloaded map[string]bool
 }
 
 type LeaseRequest struct {
@@ -284,19 +296,45 @@ func (f *Facade) UnloadModel(ctx context.Context) error {
 }
 
 func (f *Facade) unloadModel(ctx context.Context) error {
+	if f.cfg.UnloadByRestart {
+		return f.unloadByRestart(ctx)
+	}
 	code, body, err := f.do(ctx, http.MethodPost, "/sdcpp/v1/models/unload", map[string]any{}, 60*time.Second)
 	if err != nil {
 		return apiErr(http.StatusBadGateway, "sd_failed", "sd-server unavailable: %v", err)
 	}
+	if code == http.StatusNotFound {
+		f.cfg.UnloadByRestart = true
+		return f.unloadByRestart(ctx)
+	}
 	if code >= 300 && code != http.StatusServiceUnavailable {
 		return apiErr(http.StatusBadGateway, "sd_failed", "sd-server unload HTTP %d: %s", code, truncate(body, 200))
 	}
+	f.cfg.Offloaded = nil
 	f.mu.Lock()
 	f.args = nil
 	f.loadedName = ""
 	f.pending = nil
 	f.mu.Unlock()
 	return nil
+}
+
+func (f *Facade) unloadByRestart(ctx context.Context) error {
+	f.mu.Lock()
+	loaded := f.args != nil || f.loadedName != ""
+	f.args = nil
+	f.loadedName = ""
+	f.loaded = ModelSpec{}
+	f.pending = nil
+	f.mu.Unlock()
+	f.cfg.Offloaded = nil
+	if !loaded || f.restart == nil {
+		return nil
+	}
+	if err := f.restart.RestartWithArgs(slices.Clone(f.cfg.BaseArgs)); err != nil {
+		return apiErr(http.StatusBadGateway, "sd_failed", "restart sd-server to unload: %v", err)
+	}
+	return f.waitReady(ctx)
 }
 
 func (f *Facade) memory(w http.ResponseWriter) {

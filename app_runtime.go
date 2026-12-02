@@ -85,7 +85,7 @@ func initApp(cfg *config.Config) *appDeps {
 	lf := newLlamaFacade(cfg, pm)
 	if lf != nil {
 		proxy.SetHandler("/api/llm/", lf)
-		gate.SetBeforeSD(llmEvictor(lf, q.Budget, cfg.GPU.LLMWeightMB))
+		gate.SetBeforeSD(llmEvictorWithVRAM(lf, q.Budget, cfg.GPU.LLMWeightMB, gm))
 		log.Printf("LLM backend: llama.cpp on /api/llm/")
 	}
 	handlers := NewHandlers(pm, hm, gm, cfg, inst)
