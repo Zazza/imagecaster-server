@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"io/fs"
@@ -13,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -171,31 +174,9 @@ func (f *Facade) upscale(ctx context.Context, p GenParams) ([]string, map[string
 	case "Lanczos":
 		out = resizeTo(src, tw, th, xdraw.CatmullRom)
 	default:
-		repeats := 1
-		if scale > 4 {
-			repeats = 2
-		}
-		code, body, derr := f.do(ctx, http.MethodPost, "/sdcpp/v1/upscale", map[string]any{"image": p.Image, "upscaler": name, "repeats": repeats}, 10*time.Minute)
-		if ctx.Err() != nil {
-			return nil, nil, ctx.Err()
-		}
-		if derr != nil {
-			return nil, nil, apiErr(http.StatusBadGateway, "sd_failed", "sd-server unavailable: %v", derr)
-		}
-		if code != http.StatusOK {
-			return nil, nil, submitError(code, body)
-		}
-		var resp struct {
-			Images []struct {
-				B64 string `json:"b64_json"`
-			} `json:"images"`
-		}
-		if err := json.Unmarshal(body, &resp); err != nil || len(resp.Images) == 0 {
-			return nil, nil, apiErr(http.StatusBadGateway, "sd_failed", "sd-server upscale: bad response: %s", truncate(body, 200))
-		}
-		up, err := decodeImageB64(resp.Images[0].B64)
+		up, err := f.upscaleByModel(ctx, p, name, scale)
 		if err != nil {
-			return nil, nil, apiErr(http.StatusBadGateway, "sd_failed", "decode upscaled image: %v", err)
+			return nil, nil, err
 		}
 		out = resizeTo(up, tw, th, xdraw.CatmullRom)
 	}
@@ -205,4 +186,88 @@ func (f *Facade) upscale(ctx context.Context, p GenParams) ([]string, map[string
 	}
 	info := map[string]any{"upscaler": p.Upscaler, "scale": scale, "width": tw, "height": th, "backend": "sd.cpp"}
 	return []string{enc}, info, nil
+}
+
+// dglUpscaleSource is the whole model-backed upscale as a DGL script: the
+// upscaler path is spliced in as a literal (sd.cpp accepts resource
+// arguments as literals only), the picture comes as the named input.
+const dglUpscaleSource = `# version: 0.0.0
+fn main(image_data) {
+    upscaler = load_upscaler(%s)
+    pixels = image::decode(image_data)
+    output = upscale(upscaler, image::to_u8(pixels))
+    return {result = image::encode(output, format = "png")}
+}
+`
+
+// upscaleByModel runs a model-backed upscaler on the picture and returns the
+// decoded result at the upscaler's own factor (x4, twice when more is
+// asked). sd.cpp removed POST /sdcpp/v1/upscale together with the unload
+// route (#2404): from then on the only way is a DGL script, with the
+// picture passed as a named input (#2508). The route is probed once; after
+// a 404 every upscale goes to DGL directly.
+func (f *Facade) upscaleByModel(ctx context.Context, p GenParams, name string, scale float64) (image.Image, error) {
+	repeats := 1
+	if scale > 4 {
+		repeats = 2
+	}
+	if f.cfg.UpscaleByDGL {
+		return f.upscaleDGL(ctx, p.Image, name, repeats)
+	}
+	code, body, err := f.do(ctx, http.MethodPost, "/sdcpp/v1/upscale", map[string]any{"image": p.Image, "upscaler": name, "repeats": repeats}, 10*time.Minute)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, apiErr(http.StatusBadGateway, "sd_failed", "sd-server unavailable: %v", err)
+	}
+	if code == http.StatusNotFound {
+		f.cfg.UpscaleByDGL = true
+		return f.upscaleDGL(ctx, p.Image, name, repeats)
+	}
+	if code != http.StatusOK {
+		return nil, submitError(code, body)
+	}
+	var resp struct {
+		Images []struct {
+			B64 string `json:"b64_json"`
+		} `json:"images"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil || len(resp.Images) == 0 {
+		return nil, apiErr(http.StatusBadGateway, "sd_failed", "sd-server upscale: bad response: %s", truncate(body, 200))
+	}
+	return decodeImageB64(resp.Images[0].B64)
+}
+
+// upscaleDGL is the fallback for sd.cpp without the upscale route: the same
+// load_upscaler + upscale the route ran, as a DGL script; a second pass
+// feeds the first result back, as «repeats» did. An sd.cpp older than
+// #2508 takes no named inputs and answers 400 — that is reported as it is,
+// the engine has to be updated.
+func (f *Facade) upscaleDGL(ctx context.Context, image, name string, repeats int) (image.Image, error) {
+	var path string
+	for _, u := range f.upscalerFiles() {
+		base := filepath.Base(u)
+		if strings.TrimSuffix(base, filepath.Ext(base)) == name {
+			path = u
+			break
+		}
+	}
+	if path == "" {
+		return nil, apiErr(http.StatusBadRequest, "invalid_params", "upscaler %q is not available on this server", name)
+	}
+	for range repeats {
+		b64, err := f.runDGL(ctx, fmt.Sprintf(dglUpscaleSource, strconv.Quote(path)), map[string]dglInput{
+			"image_data": {Type: "bytes", Value: image},
+		})
+		if err != nil {
+			var ae *apiError
+			if ctx.Err() == nil && errors.As(err, &ae) && ae.code == "sd_failed" && strings.Contains(ae.msg, "HTTP 400") {
+				return nil, apiErr(http.StatusBadGateway, "sd_failed", "sd.cpp has neither the upscale route nor named DGL inputs, update the engine: %s", ae.msg)
+			}
+			return nil, err
+		}
+		image = b64
+	}
+	return decodeImageB64(image)
 }

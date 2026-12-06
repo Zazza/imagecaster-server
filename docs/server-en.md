@@ -90,12 +90,12 @@ Which folder: `--data` → the folder chosen at the first start (remembered in `
 
 ## What gets installed
 
-**stable-diffusion.cpp** (`sdcpp`, default). The server downloads a ready `sd-server` build of version `master-1158-b3319c0` for the OS and graphics card and checks the sha256 of every file:
+**stable-diffusion.cpp** (`sdcpp`, default). The server downloads a ready `sd-server` build of version `master-1186-90cab30` for the OS and graphics card and checks the sha256 of every file:
 
 | OS | NVIDIA card (`nvidia-smi -L`) | Other card with Vulkan | No graphics card |
 |---|---|---|---|
 | Windows x64 | upstream CUDA 12 build + CUDA libraries (~0.9 GB) | upstream Vulkan build (`System32\vulkan-1.dll` present) | upstream CPU build |
-| Linux x64 | own CUDA 12.8 build (`sdcpp-linux-x86_64-cuda.tar.gz` from release `sdcpp-b3319c0` of this repository) | own Vulkan build (`/dev/dri/renderD*` and `libvulkan.so.1` present) | own CPU build |
+| Linux x64 | own CUDA 12.8 build (`sdcpp-linux-x86_64-cuda.tar.gz` from release `sdcpp-90cab30` of this repository) | own Vulkan build (`/dev/dri/renderD*` and `libvulkan.so.1` present) | own CPU build |
 | macOS arm64 | upstream build (Metal) | | |
 
 Own Linux builds are needed because upstream builds require glibc 2.43 (Ubuntu 26.04) and do not start on Debian 13 or Ubuntu 24.04. They are built by `.github/workflows/sdcpp.yml` (`tools/sdcpp-build.sh`, Ubuntu 22.04, glibc 2.35). The server itself is released only for these three platforms (Windows x64, Linux x64, macOS arm64): there is no sd.cpp build for Linux arm64, Intel macOS or Windows arm64.
@@ -295,7 +295,7 @@ All under `http://<host>:8080`. No authorization — the server is meant for a t
 
 ### SD jobs API (sd.cpp)
 
-A generation is a job with an id: the server answers at once and runs the job in the background. A client that disconnects does not cancel it — only an explicit cancel does. Every job carries its own model, so two jobs with different models in a row each run on their own model (the engine is reloaded only when the model files differ). Names are the sd.cpp ones: samplers `euler_a`, schedulers `karras` (`""` = default), upscalers — the model file name without extension, built-in `lanczos` and `nearest`; for hires `""` means latent. Forge names (`Euler a`, `Karras`, `R-ESRGAN 4x+`) are rejected with `invalid_params`.
+A generation is a job with an id: the server answers at once and runs the job in the background. A client that disconnects does not cancel it — only an explicit cancel does. Every job carries its own model, so two jobs with different models in a row each run on their own model (the engine is reloaded only when the model files differ). Names are the sd.cpp ones: samplers `euler_a`, schedulers `karras` (`""` = default), upscalers — the model file name without extension, built-in `lanczos` and `nearest`; for hires `""` means latent. Forge names (`Euler a`, `Karras`, `R-ESRGAN 4x+`) are rejected with `invalid_params`. A model-backed upscale (`kind: upscale` with a model upscaler) runs as a DGL script on sd.cpp with the picture passed as a named input — upstream removed the dedicated `POST /sdcpp/v1/upscale` route together with the unload route (#2404); an sd.cpp older than #2508 (no named DGL inputs) is reported as `sd_failed` and has to be updated
 
 Errors: `4xx/5xx {"error":{"code","message"}}`, codes `invalid_params`, `model_not_found`, `queue_full`, `not_found`, `not_ready`, `sd_failed`, `cancelled`, `server_restarted`.
 

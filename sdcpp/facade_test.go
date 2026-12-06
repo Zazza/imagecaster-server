@@ -48,6 +48,7 @@ type fakeJob struct {
 	id     string
 	batch  int
 	failed bool
+	dgl    string
 }
 
 type fakeSD struct {
@@ -58,6 +59,7 @@ type fakeSD struct {
 	bodies   []map[string]any
 	jobs     map[string]*fakeJob
 	upscales []map[string]any
+	dglJobs  []map[string]any
 	capGets  int
 	notReady int
 	crash    bool
@@ -66,6 +68,8 @@ type fakeSD struct {
 	hold atomic.Bool
 
 	unload404    atomic.Bool
+	upscale404   atomic.Bool
+	dglNoInputs  atomic.Bool
 	computeFails atomic.Int32
 	unloadCalls  atomic.Int32
 }
@@ -78,6 +82,7 @@ func newFakeSD(t *testing.T) *fakeSD {
 	mux.HandleFunc("GET /sdcpp/v1/jobs/{id}", f.handleJob)
 	mux.HandleFunc("POST /sdcpp/v1/jobs/{id}/cancel", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, map[string]any{}) })
 	mux.HandleFunc("POST /sdcpp/v1/upscale", f.handleUpscale)
+	mux.HandleFunc("POST /sdcpp/v1/dgl/jobs", f.handleDGL)
 	mux.HandleFunc("POST /sdcpp/v1/models/unload", f.handleUnload)
 	mux.HandleFunc("GET /sdcpp/v1/capabilities", f.handleCapabilities)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -143,6 +148,13 @@ func (f *fakeSD) handleJob(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"id": job.id, "status": "failed", "error": map[string]any{"code": "sd_failed", "message": "sd.cpp: line 61, column 14: diffusion compute failed"}})
 		return
 	}
+	if job.dgl != "" {
+		writeJSON(w, http.StatusOK, map[string]any{"id": job.id, "status": "completed", "result": map[string]any{
+			"type": "dict", "outputs": []any{},
+			"media": []map[string]any{{"name": "result", "mime_type": "image/png", "b64_json": job.dgl}},
+		}})
+		return
+	}
 	images := make([]map[string]any, job.batch)
 	for i := range images {
 		images[i] = map[string]any{"index": i, "b64_json": pngB64(f.t, 8, 8)}
@@ -151,6 +163,11 @@ func (f *fakeSD) handleJob(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fakeSD) handleUpscale(w http.ResponseWriter, r *http.Request) {
+	if f.upscale404.Load() {
+		// the route is gone: sd.cpp answers with an empty 404, no JSON error
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
 	var body map[string]any
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -168,6 +185,40 @@ func (f *fakeSD) handleUpscale(w http.ResponseWriter, r *http.Request) {
 	}
 	b := img.Bounds()
 	writeJSON(w, http.StatusOK, map[string]any{"images": []map[string]any{{"index": 0, "b64_json": pngB64(f.t, b.Dx()*4, b.Dy()*4)}}})
+}
+
+// handleDGL is the DGL job route of sd.cpp with named inputs (#2508): the
+// picture comes as bytes, the result is inline media. dglNoInputs is an
+// sd.cpp before #2508: it takes a source only and rejects inputs.
+func (f *fakeSD) handleDGL(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Source string `json:"source"`
+		Inputs map[string]struct {
+			Type  string `json:"type"`
+			Value string `json:"value"`
+		} `json:"inputs"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Source == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Expected non-empty UTF-8 source"})
+		return
+	}
+	if f.dglNoInputs.Load() && body.Inputs != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "DGL input 'image_data' has an unsupported type"})
+		return
+	}
+	f.mu.Lock()
+	f.dglJobs = append(f.dglJobs, map[string]any{"source": body.Source, "inputs": body.Inputs})
+	id := fmt.Sprintf("dgl_%d", len(f.dglJobs))
+	raw, _ := base64.StdEncoding.DecodeString(body.Inputs["image_data"].Value)
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		f.mu.Unlock()
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid image data"})
+		return
+	}
+	f.jobs[id] = &fakeJob{id: id, dgl: pngB64(f.t, img.Bounds().Dx()*4, img.Bounds().Dy()*4)}
+	f.mu.Unlock()
+	writeJSON(w, http.StatusAccepted, map[string]any{"id": id, "status": "queued", "kind": "dgl"})
 }
 
 func (f *fakeSD) handleCapabilities(w http.ResponseWriter, _ *http.Request) {
@@ -832,6 +883,82 @@ func TestUpscaleJob(t *testing.T) {
 			assert.Empty(t, e.rs.Calls())
 		})
 	}
+}
+
+func TestUpscaleJob_RouteGoneRunsDGL(t *testing.T) {
+	e := newEnv(t)
+	e.sd.set(func(f *fakeSD) { f.upscale404.Store(true) })
+	src := pngB64(t, 8, 6)
+	st, imgs, _ := e.run(t, jobBody("upscale", nil, map[string]any{"image": src, "upscaler": "RealESRGAN_x4plus", "scale": 4}))
+	require.Equal(t, statusCompleted, st["status"], st)
+	require.Len(t, imgs, 1)
+	w, h := imageSize(t, imgs[0])
+	assert.Equal(t, 32, w)
+	assert.Equal(t, 24, h)
+	e.sd.set(func(f *fakeSD) {
+		assert.Empty(t, f.upscales, "the route is gone: nothing reaches it after the 404")
+		require.Len(t, f.dglJobs, 1)
+		in := f.dglJobs[0]["inputs"].(map[string]struct {
+			Type  string `json:"type"`
+			Value string `json:"value"`
+		})
+		assert.Len(t, in, 1, "the picture is the only named input")
+		assert.Equal(t, "bytes", in["image_data"].Type)
+		assert.Equal(t, src, in["image_data"].Value)
+		src0 := f.dglJobs[0]["source"].(string)
+		assert.Contains(t, src0, `load_upscaler("`+filepath.Join(e.cfg.UpscalerDir, "RealESRGAN_x4plus.pth")+`")`, "the upscaler path is a literal in the script")
+		assert.Contains(t, src0, "image::decode(image_data)")
+		assert.Contains(t, src0, `image::encode(output, format = "png")`)
+	})
+	e.f.mu.Lock()
+	byDGL := e.f.cfg.UpscaleByDGL
+	e.f.mu.Unlock()
+	assert.True(t, byDGL, "route missing: later upscales go to DGL without probing")
+
+	_, imgs, _ = e.run(t, jobBody("upscale", nil, map[string]any{"image": src, "upscaler": "RealESRGAN_x4plus", "scale": 4}))
+	require.Len(t, imgs, 1)
+	e.sd.set(func(f *fakeSD) { assert.Len(t, f.dglJobs, 2) })
+	assert.Empty(t, e.rs.Calls(), "an upscale never restarts the engine")
+}
+
+func TestUpscaleJob_RouteGoneScaleOver4RepeatsInDGL(t *testing.T) {
+	e := newEnv(t, func(c *Config) { c.UpscaleByDGL = true })
+	src := pngB64(t, 8, 6)
+	st, imgs, _ := e.run(t, jobBody("upscale", nil, map[string]any{"image": src, "upscaler": "RealESRGAN_x4plus", "scale": 8}))
+	require.Equal(t, statusCompleted, st["status"], st)
+	require.Len(t, imgs, 1)
+	w, h := imageSize(t, imgs[0])
+	assert.Equal(t, 64, w, "two passes: x4 then x4, resized to the asked x8")
+	assert.Equal(t, 48, h)
+	e.sd.set(func(f *fakeSD) { assert.Len(t, f.dglJobs, 2, "repeats: the second pass takes the first result") })
+}
+
+func TestUpscaleJob_RouteGoneEngineWithoutDGLInputs(t *testing.T) {
+	e := newEnv(t)
+	e.sd.set(func(f *fakeSD) { f.upscale404.Store(true); f.dglNoInputs.Store(true) })
+	st, _, _ := e.run(t, jobBody("upscale", nil, map[string]any{"image": pngB64(t, 8, 6), "upscaler": "RealESRGAN_x4plus", "scale": 2}))
+	require.Equal(t, statusFailed, st["status"], st)
+	msg := st["error"].(map[string]any)["message"].(string)
+	assert.Contains(t, msg, "neither the upscale route nor named DGL inputs")
+	assert.Contains(t, msg, "update the engine")
+}
+
+func TestUpscaleJob_LocalScalersNeverTouchTheRoute(t *testing.T) {
+	e := newEnv(t)
+	e.sd.set(func(f *fakeSD) { f.upscale404.Store(true) })
+	for _, name := range []string{"lanczos", "nearest", ""} {
+		st, imgs, _ := e.run(t, jobBody("upscale", nil, map[string]any{"image": pngB64(t, 8, 6), "upscaler": name, "scale": 2}))
+		require.Equal(t, statusCompleted, st["status"], st)
+		require.Len(t, imgs, 1)
+	}
+	e.sd.set(func(f *fakeSD) {
+		assert.Empty(t, f.dglJobs)
+		assert.Empty(t, f.upscales)
+	})
+	e.f.mu.Lock()
+	byDGL := e.f.cfg.UpscaleByDGL
+	e.f.mu.Unlock()
+	assert.False(t, byDGL, "built-in scalers do not probe the route")
 }
 
 func TestLoadTimeoutDoesNotRestartAgain(t *testing.T) {

@@ -8,3 +8,4 @@ Thumbs.db
 CLAUDE.md
 .mcp.json
 rsrc_windows_*.syso
+dist/

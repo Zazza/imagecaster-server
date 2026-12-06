@@ -246,6 +246,11 @@ type nativeJob struct {
 		Images []struct {
 			B64 string `json:"b64_json"`
 		} `json:"images"`
+		Media []struct {
+			Name     string `json:"name"`
+			MimeType string `json:"mime_type"`
+			B64      string `json:"b64_json"`
+		} `json:"media"`
 	} `json:"result"`
 	Error *struct {
 		Code    string `json:"code"`
@@ -351,6 +356,88 @@ func (f *Facade) cancelNative(id string) {
 	if _, _, err := f.do(context.Background(), http.MethodPost, "/sdcpp/v1/jobs/"+id+"/cancel", nil, 10*time.Second); err != nil {
 		log.Printf("[sdcpp] cancel %s: %v", id, err)
 	}
+}
+
+// runDGL queues a DGL script with named inputs on sd.cpp (#2508) and waits
+// for its inline media. It is the same job queue and polling as generation,
+// but the result is media rather than images, and nothing is previewed or
+// marked: the upscale job has no step progress.
+func (f *Facade) runDGL(ctx context.Context, source string, inputs map[string]dglInput) (string, error) {
+	body := map[string]any{"source": source}
+	if len(inputs) > 0 {
+		body["inputs"] = inputs
+	}
+	code, resp, err := f.do(ctx, http.MethodPost, "/sdcpp/v1/dgl/jobs", body, 60*time.Second)
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if err != nil {
+		return "", apiErr(http.StatusBadGateway, "sd_failed", "sd-server unavailable: %v", err)
+	}
+	if code != http.StatusAccepted && code != http.StatusOK {
+		return "", submitError(code, resp)
+	}
+	var sub nativeJob
+	if err := json.Unmarshal(resp, &sub); err != nil || sub.ID == "" {
+		return "", apiErr(http.StatusBadGateway, "sd_failed", "sd-server dgl: bad response: %s", truncate(resp, 200))
+	}
+	fails := 0
+	for {
+		select {
+		case <-ctx.Done():
+			f.cancelNative(sub.ID)
+			return "", ctx.Err()
+		case <-time.After(f.cfg.PollInterval):
+		}
+		code, resp, err := f.do(ctx, http.MethodGet, "/sdcpp/v1/jobs/"+sub.ID, nil, 30*time.Second)
+		if ctx.Err() != nil {
+			f.cancelNative(sub.ID)
+			return "", ctx.Err()
+		}
+		if err != nil || code >= 500 {
+			fails++
+			if fails >= 5 {
+				if err != nil {
+					return "", apiErr(http.StatusBadGateway, "sd_failed", "sd-server unavailable while upscaling: %v", err)
+				}
+				return "", apiErr(http.StatusBadGateway, "sd_failed", "sd-server job HTTP %d: %s", code, truncate(resp, 200))
+			}
+			continue
+		}
+		fails = 0
+		if code != http.StatusOK {
+			return "", apiErr(http.StatusBadGateway, "sd_failed", "sd-server job %s HTTP %d: %s", sub.ID, code, truncate(resp, 200))
+		}
+		var nj nativeJob
+		if err := json.Unmarshal(resp, &nj); err != nil {
+			return "", apiErr(http.StatusBadGateway, "sd_failed", "decode job: %v", err)
+		}
+		switch nj.Status {
+		case "completed":
+			if nj.Result == nil {
+				return "", apiErr(http.StatusBadGateway, "sd_failed", "sd-server dgl: no result")
+			}
+			for _, m := range nj.Result.Media {
+				if m.B64 != "" {
+					return m.B64, nil
+				}
+			}
+			return "", apiErr(http.StatusBadGateway, "sd_failed", "sd-server dgl: no image in the result")
+		case "failed":
+			msg := "upscale failed"
+			if nj.Error != nil && nj.Error.Message != "" {
+				msg = nj.Error.Message
+			}
+			return "", apiErr(http.StatusInternalServerError, "sd_failed", "sd.cpp: %s", msg)
+		case "cancelled":
+			return "", apiErr(http.StatusInternalServerError, "cancelled", "sd.cpp job cancelled")
+		}
+	}
+}
+
+type dglInput struct {
+	Type  string `json:"type"`
+	Value string `json:"value"`
 }
 
 func isComputeFailed(err error) bool {

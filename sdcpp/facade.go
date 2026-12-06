@@ -61,6 +61,11 @@ type Config struct {
 	// (upstream removed it in #2404): unloading then means restarting the
 	// process with its base args.
 	UnloadByRestart bool
+	// UpscaleByDGL is set once sd.cpp turns out to have no upscale route
+	// (upstream removed it with the unload route in #2404): a model-backed
+	// upscale then runs as a DGL script — load_upscaler + upscale — with
+	// the picture passed as a named input (#2508).
+	UpscaleByDGL bool
 	// Offloaded holds the checkpoints that needed --offload-to-cpu (the
 	// retry after «diffusion compute failed»). The flag is per model: it
 	// stays for that checkpoint across model switches until the next

@@ -45,7 +45,7 @@ type Artifact struct {
 
 const (
 	sdcppBase   = "https://github.com/leejet/stable-diffusion.cpp/releases/download/" + config.SDCppVersion + "/"
-	ownBase     = "https://github.com/Zazza/imagecaster-server/releases/download/sdcpp-b3319c0/"
+	ownBase     = "https://github.com/Zazza/imagecaster-server/releases/download/sdcpp-90cab30/"
 	onnxBase    = "https://registry.npmmirror.com/-/binary/onnxruntime/v" + config.OnnxVersion + "/"
 	dwposeBase  = "https://huggingface.co/yzd-v/DWPose/resolve/main/"
 	onnxTarget  = "engines/onnxruntime"
@@ -93,15 +93,15 @@ func SDCppArtifacts(goos, goarch string, gpu GPUKind) ([]Artifact, error) {
 	switch {
 	case goos == "windows" && goarch == "amd64" && gpu == GPUNvidia:
 		engine = []Artifact{
-			sdcppZip(goos, "sd-master-b3319c0-bin-win-cuda12-x64.zip", "46cb539d4539dcf8981f60a194853c8b7c547675b8808d1e69aab5787f9d81d1", 428091520),
+			sdcppZip(goos, "sd-master-90cab30-bin-win-cuda12-x64.zip", "b5c4b936c4812232fa85e3bdffb8a18db4fa854dde184c710ecff01270e7dc55", 429602896),
 			sdcppZip(goos, "cudart-sd-bin-win-cu12-x64.zip", "fe20366827d357c00797eebb58244dddab7fd9a348d70090c3871004c320f38d", 563452046),
 		}
 	case goos == "windows" && goarch == "amd64" && gpu == GPUVulkan:
-		engine = []Artifact{sdcppZip(goos, "sd-master-b3319c0-bin-win-vulkan-x64.zip", "aff51913e94a2b3165fd058660a61fabc882333e57d811154e50ab67bb439555", 31162099)}
+		engine = []Artifact{sdcppZip(goos, "sd-master-90cab30-bin-win-vulkan-x64.zip", "a3591ac6771091ffa59bdf3400ae05d9bdcc49fca9ddd223e42b51066c1ef2e3", 32481854)}
 	case goos == "windows" && goarch == "amd64":
-		engine = []Artifact{sdcppZip(goos, "sd-master-b3319c0-bin-win-cpu-x64.zip", "100ddf7399cdd90df16b1d257ff71febaad041583c05df673f6234c52994e74d", 19139978)}
+		engine = []Artifact{sdcppZip(goos, "sd-master-90cab30-bin-win-cpu-x64.zip", "5969c18be19fdd6de7949ab1035f509a63b10d84137a3faa873a4623928e734f", 20446070)}
 	case goos == "darwin" && goarch == "arm64":
-		engine = []Artifact{sdcppZip(goos, "sd-master-b3319c0-bin-Darwin-macOS-26.7.2-arm64.zip", "86246d121bbf143065064dfcfb005cdb2f14d5911a7b814187a5fc46a79a4ec8", 38089008)}
+		engine = []Artifact{sdcppZip(goos, "sd-master-90cab30-bin-Darwin-macOS-26.7.2-arm64.zip", "ed447d3eebf301bcdd32532f38d43860538a7004d801fb171dd1150d6250942f", 47924943)}
 	case goos == "linux" && goarch == "amd64" && gpu == GPUNvidia:
 		engine = []Artifact{ownBuild(goos, "sdcpp-linux-x86_64-cuda.tar.gz")}
 	case goos == "linux" && goarch == "amd64" && gpu == GPUVulkan:
