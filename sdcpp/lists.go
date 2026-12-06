@@ -113,6 +113,40 @@ func encodePNG(img image.Image) (string, error) {
 	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
 }
 
+// flattenRGB returns nil for a picture decoded without an alpha channel,
+// and an RGB copy with the alpha dropped (over white) otherwise — the DGL
+// upscale() refuses a picture that carries an alpha channel, opaque or not
+// («upscale requires RGB»); the removed route took them. Go's PNG decoder
+// hands an alpha-channel PNG back as NRGBA (also paletted with tRNS, as
+// NRGBA or RGBA), a plain RGB PNG as RGBA with every alpha 255.
+func flattenRGB(img image.Image) image.Image {
+	switch im := img.(type) {
+	case *image.NRGBA:
+		return compositeOverWhite(img)
+	case *image.RGBA:
+		for i := 3; i < len(im.Pix); i += 4 {
+			if im.Pix[i] != 0xff {
+				return compositeOverWhite(img)
+			}
+		}
+		return nil
+	case *image.Gray, *image.YCbCr, *image.CMYK:
+		return nil
+	}
+	if o, ok := img.(interface{ Opaque() bool }); !ok || !o.Opaque() {
+		return compositeOverWhite(img)
+	}
+	return nil
+}
+
+func compositeOverWhite(img image.Image) image.Image {
+	b := img.Bounds()
+	dst := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	xdraw.Draw(dst, dst.Bounds(), image.White, image.Point{}, xdraw.Src)
+	xdraw.Draw(dst, dst.Bounds(), img, b.Min, xdraw.Over)
+	return dst
+}
+
 func resizeTo(img image.Image, w, h int, k xdraw.Interpolator) image.Image {
 	b := img.Bounds()
 	if b.Dx() == w && b.Dy() == h {
@@ -255,6 +289,20 @@ func (f *Facade) upscaleDGL(ctx context.Context, image, name string, repeats int
 	}
 	if path == "" {
 		return nil, apiErr(http.StatusBadRequest, "invalid_params", "upscaler %q is not available on this server", name)
+	}
+	// The DGL upscale() takes RGB only, and a picture with an alpha channel
+	// or a palette (a screenshot, a PNG with transparency) is refused with
+	// «upscale requires RGB» — the removed route accepted them. The first
+	// pass gets the picture flattened to RGB by the server itself.
+	src, err := decodeImageB64(image)
+	if err != nil {
+		return nil, apiErr(http.StatusBadRequest, "invalid_params", "decode image: %v", err)
+	}
+	if opaque := flattenRGB(src); opaque != nil {
+		image, err = encodePNG(opaque)
+		if err != nil {
+			return nil, apiErr(http.StatusInternalServerError, "sd_failed", "encode png: %v", err)
+		}
 	}
 	for range repeats {
 		b64, err := f.runDGL(ctx, fmt.Sprintf(dglUpscaleSource, strconv.Quote(path)), map[string]dglInput{

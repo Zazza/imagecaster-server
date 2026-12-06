@@ -44,6 +44,32 @@ func imageSize(t *testing.T, s string) (int, int) {
 	return img.Bounds().Dx(), img.Bounds().Dy()
 }
 
+// rgbaB64 is a PNG with an alpha channel (a screenshot): the engine's DGL
+// upscale() refuses it, the server has to flatten it first. One pixel is
+// left transparent — Go's encoder writes an opaque NRGBA as plain RGB.
+func rgbaB64(t *testing.T, w, h int) string {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{R: uint8(x * 10), G: uint8(y * 10), B: 128, A: 255})
+		}
+	}
+	img.SetNRGBA(0, 0, color.NRGBA{A: 0})
+	var buf bytes.Buffer
+	require.NoError(t, png.Encode(&buf, img))
+	return base64.StdEncoding.EncodeToString(buf.Bytes())
+}
+
+// pngColorType reads the PNG IHDR colour type: 2 is RGB, 6 is RGBA.
+func pngColorType(t *testing.T, s string) byte {
+	t.Helper()
+	raw, err := base64.StdEncoding.DecodeString(s)
+	require.NoError(t, err)
+	require.Equal(t, "PNG", string(raw[1:4]))
+	return raw[25]
+}
+
 type fakeJob struct {
 	id     string
 	batch  int
@@ -189,7 +215,8 @@ func (f *fakeSD) handleUpscale(w http.ResponseWriter, r *http.Request) {
 
 // handleDGL is the DGL job route of sd.cpp with named inputs (#2508): the
 // picture comes as bytes, the result is inline media. dglNoInputs is an
-// sd.cpp before #2508: it takes a source only and rejects inputs.
+// sd.cpp before #2508: it takes a source only and rejects inputs. Like the
+// engine's upscale(), the fake refuses a picture that is not opaque RGB.
 func (f *fakeSD) handleDGL(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Source string `json:"source"`
@@ -216,9 +243,38 @@ func (f *fakeSD) handleDGL(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid image data"})
 		return
 	}
+	if !isOpaqueRGB(img) {
+		f.mu.Unlock()
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "upscale requires RGB and output at most 64 megapixels at the model's actual scale"})
+		return
+	}
 	f.jobs[id] = &fakeJob{id: id, dgl: pngB64(f.t, img.Bounds().Dx()*4, img.Bounds().Dy()*4)}
 	f.mu.Unlock()
 	writeJSON(w, http.StatusAccepted, map[string]any{"id": id, "status": "queued", "kind": "dgl"})
+}
+
+// isOpaqueRGB mirrors what the engine's upscale() accepts: no alpha
+// channel, or an alpha channel that is fully opaque.
+func isOpaqueRGB(img image.Image) bool {
+	switch im := img.(type) {
+	case *image.NRGBA:
+		for i := 3; i < len(im.Pix); i += 4 {
+			if im.Pix[i] != 0xff {
+				return false
+			}
+		}
+		return true
+	case *image.RGBA:
+		for i := 3; i < len(im.Pix); i += 4 {
+			if im.Pix[i] != 0xff {
+				return false
+			}
+		}
+		return true
+	case *image.Gray, *image.YCbCr, *image.CMYK:
+		return true
+	}
+	return false
 }
 
 func (f *fakeSD) handleCapabilities(w http.ResponseWriter, _ *http.Request) {
@@ -959,6 +1015,41 @@ func TestUpscaleJob_LocalScalersNeverTouchTheRoute(t *testing.T) {
 	byDGL := e.f.cfg.UpscaleByDGL
 	e.f.mu.Unlock()
 	assert.False(t, byDGL, "built-in scalers do not probe the route")
+}
+
+func TestUpscaleJob_RouteGoneFlattensAlpha(t *testing.T) {
+	e := newEnv(t, func(c *Config) { c.UpscaleByDGL = true })
+	src := rgbaB64(t, 8, 6)
+	assert.Equal(t, byte(6), pngColorType(t, src), "the source carries an alpha channel")
+	st, imgs, _ := e.run(t, jobBody("upscale", nil, map[string]any{"image": src, "upscaler": "RealESRGAN_x4plus", "scale": 2}))
+	require.Equal(t, statusCompleted, st["status"], st)
+	require.Len(t, imgs, 1)
+	e.sd.set(func(f *fakeSD) {
+		require.Len(t, f.dglJobs, 1)
+		in := f.dglJobs[0]["inputs"].(map[string]struct {
+			Type  string `json:"type"`
+			Value string `json:"value"`
+		})
+		assert.Equal(t, byte(2), pngColorType(t, in["image_data"].Value), "the engine gets an RGB picture: its upscale() refuses alpha")
+	})
+	w, h := imageSize(t, imgs[0])
+	assert.Equal(t, 16, w)
+	assert.Equal(t, 12, h)
+}
+
+func TestUpscaleJob_RouteGoneKeepsRGBAsIs(t *testing.T) {
+	e := newEnv(t, func(c *Config) { c.UpscaleByDGL = true })
+	src := pngB64(t, 8, 6)
+	st, _, _ := e.run(t, jobBody("upscale", nil, map[string]any{"image": src, "upscaler": "RealESRGAN_x4plus", "scale": 2}))
+	require.Equal(t, statusCompleted, st["status"], st)
+	e.sd.set(func(f *fakeSD) {
+		require.Len(t, f.dglJobs, 1)
+		in := f.dglJobs[0]["inputs"].(map[string]struct {
+			Type  string `json:"type"`
+			Value string `json:"value"`
+		})
+		assert.Equal(t, src, in["image_data"].Value, "an RGB picture goes to the engine untouched")
+	})
 }
 
 func TestLoadTimeoutDoesNotRestartAgain(t *testing.T) {
