@@ -73,6 +73,15 @@ func writePerson(t *testing.T, loraDir, name, gender, base string, steps int) {
 	require.NoError(t, os.WriteFile(filepath.Join(loraDir, name+".person.json"), data, 0o644))
 }
 
+func writePersonCard(t *testing.T, loraDir, name, gender, base string) {
+	t.Helper()
+	now := time.Now()
+	p := Person{Name: name, Trigger: name + "_" + gender, Gender: gender, Base: base, Lora: "", CreatedAt: &now}
+	data, err := json.Marshal(p)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(loraDir, name+".person.json"), data, 0o644))
+}
+
 func waitReturns(t *testing.T, f func()) {
 	t.Helper()
 	done := make(chan struct{})
@@ -457,6 +466,64 @@ func TestRestore_PausedJobSurvivesTTL(t *testing.T) {
 	e := startEnv(t, cfg, nil)
 	assert.Equal(t, "paused", e.job("told000001").Status)
 	assert.FileExists(t, img)
+}
+
+func TestRestore_LegacyModeJobTrainsFullAndKeepsPrevious(t *testing.T) {
+	for _, tc := range []struct {
+		mode     string
+		replaces bool
+	}{
+		{"continue", true},
+		{"quick", false},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			cfg := testConfig(t)
+			cfg.Steps = 2000
+			writePerson(t, cfg.LoraDir, "anna", "woman", baseZImage, 2000)
+			dir := filepath.Join(cfg.JobsDir, "tlegacy0001")
+			ds := filepath.Join(dir, datasetDir)
+			require.NoError(t, os.MkdirAll(ds, 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(ds, "001.png"), pngBytes(t, 1), 0o600))
+			created := time.Now().Add(-time.Hour)
+			j := Job{
+				ID: "tlegacy0001", Client: testClient, Name: "anna", Trigger: "anna_woman", Gender: "woman", Base: baseZImage,
+				Photos: 10, Mode: tc.mode, Steps: 600, Status: "paused", Progress: Progress{Step: 0, Steps: 600}, CreatedAt: &created,
+			}
+			data, err := json.Marshal(j)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, statusFile), data, 0o644))
+
+			e := startEnv(t, cfg, nil)
+			assert.Equal(t, "paused", e.job("tlegacy0001").Status)
+
+			require.Equal(t, http.StatusOK, e.resume("tlegacy0001").Code)
+			call := e.waitStarted()
+			assert.Equal(t, 2000, call.spec.Steps)
+			e.finishRun(runResult{writeOutput: true})
+			e.waitStatus("tlegacy0001", "completed")
+
+			people := e.people()
+			require.Len(t, people, 1)
+			assert.Equal(t, 2000, people[0].Steps)
+			assert.Equal(t, "full", readCardMode(t, cfg, "anna"))
+			prev := filepath.Join(cfg.JobsDir, "..", "trainprev", "anna.safetensors")
+			if tc.replaces {
+				assert.FileExists(t, prev)
+			} else {
+				assert.NoFileExists(t, prev)
+			}
+			assert.FileExists(t, e.loraPath("anna"))
+		})
+	}
+}
+
+func readCardMode(t *testing.T, cfg Config, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(cfg.LoraDir, name+".person.json"))
+	require.NoError(t, err)
+	var p Person
+	require.NoError(t, json.Unmarshal(data, &p))
+	return p.Mode
 }
 
 func TestSaveEvery(t *testing.T) {

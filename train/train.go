@@ -59,9 +59,6 @@ type RunSpec struct {
 	LogPath    string
 	LocalPath  string
 	Steps      int
-
-	NewDatasetDir string
-	Pretrained    string
 }
 
 type Runner interface {
@@ -91,7 +88,6 @@ type Job struct {
 	DisplayName    string     `json:"display_name,omitempty"`
 	DisplayReplace bool       `json:"display_replace,omitempty"`
 	Photos         int        `json:"photos"`
-	NewPhotos      int        `json:"new_photos"`
 	Mode           string     `json:"mode,omitempty"`
 	Steps          int        `json:"steps,omitempty"`
 	PhotosAt       *time.Time `json:"photos_at,omitempty"`
@@ -278,6 +274,10 @@ func (m *Manager) restore() {
 			j.Status = statusPaused
 			j.Error = nil
 			j.FinishedAt = nil
+			if legacy := legacyMode(j.Mode); legacy != j.Mode {
+				log.Printf("[train] job %s: mode %q is gone, resumes as %q", j.ID, j.Mode, legacy)
+				j.Mode, j.Steps, j.Progress = legacy, 0, Progress{}
+			}
 		}
 		if j.FinishedAt != nil && now.Sub(*j.FinishedAt) > jobTTL {
 			if err := os.RemoveAll(dir); err != nil {
@@ -542,23 +542,10 @@ func (m *Manager) train(ctx context.Context, j *Job) error {
 		LocalPath:  filepath.Join(dir, "local.json"),
 		Steps:      m.jobSteps(j),
 	}
-	if newDir := filepath.Join(dir, newDatasetDir); len(photoPaths(newDir)) > 0 {
-		if len(photoPaths(spec.DatasetDir)) == 0 {
-			spec.DatasetDir = newDir
-		} else {
-			spec.NewDatasetDir = newDir
-		}
-	}
-	if j.Mode == modeContinue {
-		spec.Pretrained = filepath.Join(m.cfg.LoraDir, j.Name+".safetensors")
-		if !fsutil.FileExists(spec.Pretrained) {
-			return &codedError{code: "not_found", err: errors.New("the LoRA to continue from is missing")}
-		}
-	}
 	if err := m.prepareBase(j.Base, spec, j.Name, j.Trigger); err != nil {
 		return err
 	}
-	ident, err := m.buildIdentity(ctx, j, spec.DatasetDir, spec.NewDatasetDir)
+	ident, err := m.buildIdentity(ctx, j, spec.DatasetDir)
 	if err != nil {
 		return err
 	}
@@ -602,13 +589,18 @@ func (m *Manager) installPerson(j *Job, output string, ident *faceswap.Identity)
 		return &codedError{code: "install_failed", err: err}
 	}
 	var old *personFile
-	if replacesPerson(j.Mode) && fsutil.FileExists(dst) {
+	staged, hadLora := false, false
+	if replacesPerson(j.Mode) {
+		hadLora = fsutil.FileExists(dst)
 		if pf, err := readPersonFile(m.personPath(j.Name)); err == nil {
 			old = &pf
+		}
+		if hadLora {
 			if err := m.stagePrev(j.Name); err != nil {
 				m.dropPending(j.Name)
 				return &codedError{code: "install_failed", err: err}
 			}
+			staged = true
 		}
 	}
 	if err := copyFile(output, dst+".tmp"); err != nil {
@@ -650,33 +642,25 @@ func (m *Manager) installPerson(j *Job, output string, ident *faceswap.Identity)
 	if ident == nil && old != nil {
 		p.Identity = old.Identity
 	}
-	switch {
-	case j.Mode == modeQuick:
-		p.Mode = modeQuick
-	case j.Mode == modeContinue && old != nil:
-		p.Mode, p.Rounds, p.Steps = old.Mode, old.Rounds+1, old.Steps+m.jobSteps(j)
-		if p.Mode == "" {
-			p.Mode = modeFull
-		}
-	default:
-		p.Mode = modeFull
-	}
+	p.Mode = modeFull
 	data, err := json.MarshalIndent(p, "", "  ")
 	if err == nil {
 		err = fsutil.WriteFileAtomic(m.personPath(j.Name), data, 0o644)
 	}
 	if err != nil {
-		if old != nil {
+		if staged {
 			if rbErr := m.restoreFromPending(j.Name); rbErr != nil {
 				log.Printf("[train] %s: restore previous version: %v", j.Name, rbErr)
 			}
 			m.dropPending(j.Name)
-		} else if rmErr := os.Remove(dst); rmErr != nil {
-			log.Printf("[train] remove %s: %v", dst, rmErr)
+		} else if replacesPerson(j.Mode) && !hadLora {
+			if rmErr := os.Remove(dst); rmErr != nil {
+				log.Printf("[train] remove %s: %v", dst, rmErr)
+			}
 		}
 		return &codedError{code: "install_failed", err: err}
 	}
-	if old != nil {
+	if staged {
 		if err := m.commitPrev(j.Name); err != nil {
 			log.Printf("[train] %s: keep previous version: %v", j.Name, err)
 			m.dropPending(j.Name)
@@ -704,8 +688,8 @@ func (m *Manager) people() []Person {
 		if p.Base == "" {
 			p.Base = baseZImage
 		}
-		if _, err := os.Stat(filepath.Join(m.cfg.LoraDir, p.Lora+".safetensors")); err != nil {
-			continue
+		if !fsutil.FileExists(filepath.Join(m.cfg.LoraDir, p.Lora+".safetensors")) {
+			p.Lora = ""
 		}
 		p.Previous = m.hasPrev(p.Name)
 		out = append(out, p)
@@ -790,7 +774,11 @@ func (m *Manager) renamePerson(from, to string) (Person, int, string) {
 	if p.Lora == "" {
 		p.Lora = from
 	}
+	hasLora := p.Lora == from && fsutil.FileExists(filepath.Join(m.cfg.LoraDir, p.Lora+".safetensors"))
 	if from == to {
+		if !hasLora {
+			p.Lora = ""
+		}
 		return p.public(), 200, ""
 	}
 	for _, j := range m.jobs {
@@ -806,19 +794,26 @@ func (m *Manager) renamePerson(from, to string) (Person, int, string) {
 	}
 	oldLora := filepath.Join(m.cfg.LoraDir, p.Lora+".safetensors")
 	newLora := filepath.Join(m.cfg.LoraDir, to+".safetensors")
-	if err := fsutil.Rename(oldLora, newLora); err != nil {
-		log.Printf("[train] rename %s: %v", oldLora, err)
-		return Person{}, 500, "rename_failed"
+	if hasLora {
+		if err := fsutil.Rename(oldLora, newLora); err != nil {
+			log.Printf("[train] rename %s: %v", oldLora, err)
+			return Person{}, 500, "rename_failed"
+		}
 	}
 	p.Name, p.Lora = to, to
+	if !hasLora {
+		p.Lora = ""
+	}
 	out, err := json.MarshalIndent(p, "", "  ")
 	if err == nil {
 		err = fsutil.WriteFileAtomic(m.personPath(to), out, 0o644)
 	}
 	if err != nil {
 		log.Printf("[train] write %s: %v", m.personPath(to), err)
-		if rbErr := fsutil.Rename(newLora, oldLora); rbErr != nil {
-			log.Printf("[train] rename back %s: %v", newLora, rbErr)
+		if hasLora {
+			if rbErr := fsutil.Rename(newLora, oldLora); rbErr != nil {
+				log.Printf("[train] rename back %s: %v", newLora, rbErr)
+			}
 		}
 		return Person{}, 500, "rename_failed"
 	}

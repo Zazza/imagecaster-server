@@ -141,13 +141,10 @@ func TestModes_StepsByMode(t *testing.T) {
 		mode     string
 		existing bool
 		wantMode string
-		steps    func(cfg Config) int
 	}{
-		{"empty is full", "", false, "full", func(cfg Config) int { return cfg.Steps }},
-		{"full", "full", false, "full", func(cfg Config) int { return cfg.Steps }},
-		{"quick", "quick", false, "quick", func(Config) int { return 600 }},
-		{"continue", "continue", true, "continue", func(Config) int { return 400 }},
-		{"retrain", "retrain", true, "retrain", func(cfg Config) int { return cfg.Steps }},
+		{"empty is full", "", false, "full"},
+		{"full", "full", false, "full"},
+		{"retrain", "retrain", true, "retrain"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -155,7 +152,7 @@ func TestModes_StepsByMode(t *testing.T) {
 			if tt.existing {
 				writePerson(t, e.cfg.LoraDir, "anna", "woman", baseZImage, 2000)
 			}
-			want := tt.steps(e.cfg)
+			want := e.cfg.Steps
 
 			rec := e.post(modeFields("anna", "woman", tt.mode), photos(t, 10))
 			require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
@@ -188,7 +185,7 @@ func TestModes_DefaultStepsWhenConfigZero(t *testing.T) {
 }
 
 func TestModes_UnknownModeRejected(t *testing.T) {
-	for _, mode := range []string{"turbo", "resume", "fast"} {
+	for _, mode := range []string{"turbo", "resume", "fast", "quick", "continue"} {
 		t.Run(mode, func(t *testing.T) {
 			e := newEnv(t)
 			writePerson(t, e.cfg.LoraDir, "anna", "woman", baseZImage, 2000)
@@ -203,117 +200,114 @@ func TestModes_UnknownModeRejected(t *testing.T) {
 	}
 }
 
-func TestModes_ContinueRetrainNeedExistingPerson(t *testing.T) {
-	setups := []struct {
-		name  string
-		setup func(t *testing.T, e *env)
-	}{
-		{"nothing", func(t *testing.T, e *env) {}},
-		{"lora only", func(t *testing.T, e *env) {
-			require.NoError(t, os.WriteFile(e.loraPath("anna"), []byte("lora-anna"), 0o644))
-		}},
-		{"card only", func(t *testing.T, e *env) {
-			writePerson(t, e.cfg.LoraDir, "anna", "woman", baseZImage, 2000)
-			require.NoError(t, os.Remove(e.loraPath("anna")))
-		}},
-	}
-	for _, mode := range []string{"continue", "retrain"} {
-		for _, s := range setups {
-			t.Run(mode+"/"+s.name, func(t *testing.T) {
-				e := newEnv(t)
-				s.setup(t, e)
-
-				rec := e.post(modeFields("anna", "woman", mode), photos(t, 10))
-				require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
-				assert.Equal(t, "not_found", errorCode(t, rec))
-				assert.Empty(t, e.jobsOf(testClient))
-			})
-		}
-	}
+func TestModes_RetrainNeedsExistingPerson(t *testing.T) {
+	t.Run("nothing", func(t *testing.T) {
+		e := newEnv(t)
+		rec := e.post(modeFields("anna", "woman", "retrain"), photos(t, 10))
+		require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+		assert.Equal(t, "not_found", errorCode(t, rec))
+		assert.Empty(t, e.jobsOf(testClient))
+	})
+	t.Run("lora only", func(t *testing.T) {
+		e := newEnv(t)
+		require.NoError(t, os.WriteFile(e.loraPath("anna"), []byte("lora-anna"), 0o644))
+		rec := e.post(modeFields("anna", "woman", "retrain"), photos(t, 10))
+		require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+		assert.Equal(t, "not_found", errorCode(t, rec))
+		assert.Empty(t, e.jobsOf(testClient))
+	})
+	t.Run("card only gets a LoRA", func(t *testing.T) {
+		e := newEnv(t)
+		writePersonCard(t, e.cfg.LoraDir, "anna", "woman", baseZImage)
+		rec := e.post(modeFields("anna", "woman", "retrain"), photos(t, 10))
+		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+		e.waitStarted()
+		e.finishJob(decodeJob(t, rec).ID())
+		assert.Equal(t, "lora-weights", e.loraContent("anna"))
+		card := e.card("anna")
+		assert.Equal(t, "anna", card["lora"])
+		assert.Equal(t, "full", card["mode"])
+		assert.False(t, e.previousOf("anna"))
+		assert.Equal(t, "anna", e.peopleRaw()["anna"]["lora"])
+	})
 }
 
-func TestModes_ContinueRetrainTakeCardValues(t *testing.T) {
-	for _, mode := range []string{"continue", "retrain"} {
-		t.Run(mode, func(t *testing.T) {
-			e := newEnv(t)
-			writePersonDisplay(t, e.cfg.LoraDir, "anna", baseZImage, "Аня")
+func TestModes_RetrainTakesCardValues(t *testing.T) {
+	e := newEnv(t)
+	writePersonDisplay(t, e.cfg.LoraDir, "anna", baseZImage, "Аня")
 
-			fields := modeFields("anna", "man", mode)
-			fields["base"] = baseSDXL
-			fields["display_name"] = "Другая"
-			rec := e.post(fields, photos(t, 10))
-			require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
-			j := decodeJob(t, rec)
-			assert.Equal(t, "woman", j.Gender)
-			assert.Equal(t, "anna_woman", j.Trigger)
-			assert.Equal(t, baseZImage, jobBase(t, rec))
+	fields := modeFields("anna", "man", "retrain")
+	fields["base"] = baseSDXL
+	fields["display_name"] = "Другая"
+	rec := e.post(fields, photos(t, 10))
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	j := decodeJob(t, rec)
+	assert.Equal(t, "woman", j.Gender)
+	assert.Equal(t, "anna_woman", j.Trigger)
+	assert.Equal(t, baseZImage, jobBase(t, rec))
 
-			e.waitStarted()
-			e.finishJob(j.ID())
+	e.waitStarted()
+	e.finishJob(j.ID())
 
-			card := e.card("anna")
-			assert.Equal(t, "woman", card["gender"])
-			assert.Equal(t, baseZImage, card["base"])
-			assert.Equal(t, "Аня", card["display_name"])
-			got, ok := e.displayOf("anna")
-			assert.True(t, ok)
-			assert.Equal(t, "Аня", got)
-		})
-	}
+	card := e.card("anna")
+	assert.Equal(t, "woman", card["gender"])
+	assert.Equal(t, baseZImage, card["base"])
+	assert.Equal(t, "Аня", card["display_name"])
+	got, ok := e.displayOf("anna")
+	assert.True(t, ok)
+	assert.Equal(t, "Аня", got)
 }
 
-func TestModes_ContinueRetrainBusy(t *testing.T) {
-	for _, mode := range []string{"continue", "retrain"} {
-		t.Run(mode+"/running", func(t *testing.T) {
-			e := newEnv(t)
-			writePerson(t, e.cfg.LoraDir, "anna", "woman", baseZImage, 2000)
-			first := e.post(modeFields("anna", "woman", "continue"), photos(t, 10))
-			require.Equal(t, http.StatusAccepted, first.Code, first.Body.String())
-			e.waitStarted()
+func TestModes_RetrainBusy(t *testing.T) {
+	t.Run("running", func(t *testing.T) {
+		e := newEnv(t)
+		writePerson(t, e.cfg.LoraDir, "anna", "woman", baseZImage, 2000)
+		first := e.post(modeFields("anna", "woman", "retrain"), photos(t, 10))
+		require.Equal(t, http.StatusAccepted, first.Code, first.Body.String())
+		e.waitStarted()
 
-			fields := modeFields("anna", "woman", mode)
-			fields["client"] = "other"
-			rec := e.post(fields, photos(t, 10))
-			require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
-			assert.Equal(t, "busy", errorCode(t, rec))
-			assert.Empty(t, e.jobsOf("other"))
-		})
-		t.Run(mode+"/queued", func(t *testing.T) {
-			e := newEnv(t)
-			writePerson(t, e.cfg.LoraDir, "anna", "woman", baseZImage, 2000)
-			e.submit("boris", "man")
-			e.waitStarted()
-			q := e.post(modeFields("anna", "woman", "retrain"), photos(t, 10))
-			require.Equal(t, http.StatusAccepted, q.Code, q.Body.String())
-			e.waitStatus(decodeJob(t, q).ID(), "queued")
+		fields := modeFields("anna", "woman", "retrain")
+		fields["client"] = "other"
+		rec := e.post(fields, photos(t, 10))
+		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		assert.Equal(t, "busy", errorCode(t, rec))
+		assert.Empty(t, e.jobsOf("other"))
+	})
+	t.Run("queued", func(t *testing.T) {
+		e := newEnv(t)
+		writePerson(t, e.cfg.LoraDir, "anna", "woman", baseZImage, 2000)
+		e.submit("boris", "man")
+		e.waitStarted()
+		q := e.post(modeFields("anna", "woman", "retrain"), photos(t, 10))
+		require.Equal(t, http.StatusAccepted, q.Code, q.Body.String())
+		e.waitStatus(decodeJob(t, q).ID(), "queued")
 
-			fields := modeFields("anna", "woman", mode)
-			fields["client"] = "other"
-			rec := e.post(fields, photos(t, 10))
-			require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
-			assert.Equal(t, "busy", errorCode(t, rec))
-			assert.Empty(t, e.jobsOf("other"))
-		})
-		t.Run(mode+"/paused", func(t *testing.T) {
-			e := newEnv(t)
-			writePerson(t, e.cfg.LoraDir, "anna", "woman", baseZImage, 2000)
-			first := e.post(modeFields("anna", "woman", "continue"), photos(t, 10))
-			require.Equal(t, http.StatusAccepted, first.Code, first.Body.String())
-			e.waitStarted()
-			e.pauseRunning(decodeJob(t, first).ID())
+		fields := modeFields("anna", "woman", "retrain")
+		fields["client"] = "other"
+		rec := e.post(fields, photos(t, 10))
+		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		assert.Equal(t, "busy", errorCode(t, rec))
+		assert.Empty(t, e.jobsOf("other"))
+	})
+	t.Run("paused", func(t *testing.T) {
+		e := newEnv(t)
+		writePerson(t, e.cfg.LoraDir, "anna", "woman", baseZImage, 2000)
+		first := e.post(modeFields("anna", "woman", "retrain"), photos(t, 10))
+		require.Equal(t, http.StatusAccepted, first.Code, first.Body.String())
+		e.waitStarted()
+		e.pauseRunning(decodeJob(t, first).ID())
 
-			fields := modeFields("anna", "woman", mode)
-			fields["client"] = "other"
-			rec := e.post(fields, photos(t, 10))
-			require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
-			assert.Equal(t, "busy", errorCode(t, rec))
-			assert.Empty(t, e.jobsOf("other"))
-		})
-	}
+		fields := modeFields("anna", "woman", "retrain")
+		fields["client"] = "other"
+		rec := e.post(fields, photos(t, 10))
+		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		assert.Equal(t, "busy", errorCode(t, rec))
+		assert.Empty(t, e.jobsOf("other"))
+	})
 }
 
-func TestModes_FullQuickExistingNameTaken(t *testing.T) {
-	for _, mode := range []string{"", "full", "quick"} {
+func TestModes_FullExistingNameTaken(t *testing.T) {
+	for _, mode := range []string{"", "full"} {
 		t.Run("m"+mode, func(t *testing.T) {
 			e := newEnv(t)
 			writePerson(t, e.cfg.LoraDir, "anna", "woman", baseZImage, 2000)
@@ -324,10 +318,18 @@ func TestModes_FullQuickExistingNameTaken(t *testing.T) {
 			assert.Equal(t, "lora-anna", e.loraContent("anna"))
 		})
 	}
+	t.Run("card only", func(t *testing.T) {
+		e := newEnv(t)
+		writePersonCard(t, e.cfg.LoraDir, "anna", "woman", baseZImage)
+
+		rec := e.post(modeFields("anna", "woman", ""), photos(t, 10))
+		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		assert.Equal(t, "name_taken", errorCode(t, rec))
+	})
 }
 
-func TestModes_NewPhotosOnlyWithContinue(t *testing.T) {
-	for _, mode := range []string{"", "full", "quick", "retrain"} {
+func TestModes_NewPhotosRejected(t *testing.T) {
+	for _, mode := range []string{"", "full", "retrain", "quick", "continue"} {
 		t.Run("m"+mode, func(t *testing.T) {
 			e := newEnv(t)
 			name := "bella"
@@ -338,42 +340,27 @@ func TestModes_NewPhotosOnlyWithContinue(t *testing.T) {
 			rec := e.postWithNew(modeFields(name, "woman", mode), photos(t, 10), newPhotos(t, 2))
 			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 			assert.Equal(t, "invalid_request", errorCode(t, rec))
+			if mode == "" || mode == "full" || mode == "retrain" {
+				assert.Contains(t, rec.Body.String(), "new_photos is no longer supported")
+			}
 			assert.Empty(t, e.jobsOf(testClient))
 		})
 	}
 }
 
-func TestModes_ContinuePhotoCounts(t *testing.T) {
-	tests := []struct {
-		name   string
-		plain  int
-		fresh  int
-		accept bool
-	}{
-		{"10 plain", 10, 0, true},
-		{"8 plain 2 new", 8, 2, true},
-		{"9 total", 6, 3, false},
-		{"100 total", 90, 10, true},
-		{"101 total", 90, 11, false},
-		{"only new 10", 0, 10, true},
-		{"only new 9", 0, 9, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+func TestModes_NoPretrainedLora(t *testing.T) {
+	for _, mode := range []string{"retrain", "full", ""} {
+		t.Run("m"+mode, func(t *testing.T) {
 			e := newEnv(t)
-			writePerson(t, e.cfg.LoraDir, "anna", "woman", baseZImage, 2000)
-
-			rec := e.postWithNew(modeFields("anna", "woman", "continue"), photos(t, tt.plain), newPhotos(t, tt.fresh))
-			if !tt.accept {
-				require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-				assert.Equal(t, "invalid_request", errorCode(t, rec))
-				assert.Empty(t, e.jobsOf(testClient))
-				return
+			if mode == "retrain" {
+				writePerson(t, e.cfg.LoraDir, "anna", "woman", baseZImage, 2000)
 			}
-			require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
-			raw := rawJob(t, rec)
-			assert.Equal(t, tt.fresh, num(t, raw, "new_photos"))
-			assert.Equal(t, tt.plain+tt.fresh, num(t, raw, "photos"))
+			s := e.startJob(modeFields("anna", "woman", mode))
+			assert.Empty(t, valuesOf(s.doc, "pretrained_lora_path"))
+			assert.NotContains(t, s.raw, "pretrained_lora_path")
+			assert.Len(t, datasetsOf(t, s.doc), 1)
+			assert.Empty(t, valuesOf(s.doc, "num_repeats"))
+			e.finishJob(s.job.ID())
 		})
 	}
 }
@@ -393,97 +380,6 @@ func datasetsOf(t *testing.T, doc any) []map[string]any {
 	return out
 }
 
-func TestModes_NewPhotosRepeatedInConfig(t *testing.T) {
-	e := newEnv(t)
-	writePerson(t, e.cfg.LoraDir, "anna", "woman", baseZImage, 2000)
-
-	rec := e.postWithNew(modeFields("anna", "woman", "continue"), photos(t, 10), newPhotos(t, 3))
-	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
-	call := e.waitStarted()
-	assert.Equal(t, filepath.Join(e.cfg.JobsDir, decodeJob(t, rec).ID()), filepath.Dir(call.spec.ConfigPath))
-	doc := readYAML(t, call.spec.ConfigPath)
-
-	ds := datasetsOf(t, doc)
-	require.Len(t, ds, 2)
-	var repeated, plain []map[string]any
-	for _, d := range ds {
-		if _, ok := d["num_repeats"]; ok {
-			repeated = append(repeated, d)
-		} else {
-			plain = append(plain, d)
-		}
-	}
-	require.Len(t, repeated, 1, "exactly one dataset repeats: %v", ds)
-	assert.Equal(t, 3, repeated[0]["num_repeats"])
-	newDir, _ := repeated[0]["folder_path"].(string)
-	require.NotEmpty(t, newDir)
-	assert.Equal(t, 3, countImages(newDir))
-	require.Len(t, plain, 1)
-	plainDir, _ := plain[0]["folder_path"].(string)
-	require.NotEmpty(t, plainDir)
-	assert.Equal(t, 10, countImages(plainDir))
-	e.finishJob(decodeJob(t, rec).ID())
-}
-
-func TestModes_SingleDatasetWithoutNewPhotos(t *testing.T) {
-	tests := []struct {
-		name  string
-		plain int
-		fresh int
-	}{
-		{"only plain", 10, 0},
-		{"only new", 0, 10},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			e := newEnv(t)
-			writePerson(t, e.cfg.LoraDir, "anna", "woman", baseZImage, 2000)
-
-			rec := e.postWithNew(modeFields("anna", "woman", "continue"), photos(t, tt.plain), newPhotos(t, tt.fresh))
-			require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
-			call := e.waitStarted()
-			doc := readYAML(t, call.spec.ConfigPath)
-			ds := datasetsOf(t, doc)
-			require.Len(t, ds, 1)
-			assert.Empty(t, valuesOf(doc, "num_repeats"))
-			dir, _ := ds[0]["folder_path"].(string)
-			assert.Equal(t, 10, countImages(dir))
-			e.finishJob(decodeJob(t, rec).ID())
-		})
-	}
-}
-
-func TestModes_PretrainedLoraOnlyForContinue(t *testing.T) {
-	tests := []struct {
-		mode     string
-		existing bool
-		want     bool
-	}{
-		{"continue", true, true},
-		{"retrain", true, false},
-		{"full", false, false},
-		{"quick", false, false},
-		{"", false, false},
-	}
-	for _, tt := range tests {
-		t.Run("m"+tt.mode, func(t *testing.T) {
-			e := newEnv(t)
-			if tt.existing {
-				writePerson(t, e.cfg.LoraDir, "anna", "woman", baseZImage, 2000)
-			}
-			s := e.startJob(modeFields("anna", "woman", tt.mode))
-			if tt.want {
-				assert.Equal(t, e.loraPath("anna"), onlyValue(t, s.doc, "pretrained_lora_path"))
-				assert.Contains(t, s.raw, "pretrained_lora_path:")
-			} else {
-				assert.Empty(t, valuesOf(s.doc, "pretrained_lora_path"))
-				assert.NotContains(t, s.raw, "pretrained_lora_path")
-			}
-			e.finishJob(s.job.ID())
-		})
-	}
-}
-
 func parseTime(t *testing.T, v any) time.Time {
 	t.Helper()
 	s, ok := v.(string)
@@ -494,61 +390,17 @@ func parseTime(t *testing.T, v any) time.Time {
 }
 
 func TestModes_CardAfterNewPerson(t *testing.T) {
-	tests := []struct {
-		mode     string
-		wantMode string
-		steps    func(cfg Config) int
-	}{
-		{"", "full", func(cfg Config) int { return cfg.Steps }},
-		{"full", "full", func(cfg Config) int { return cfg.Steps }},
-		{"quick", "quick", func(Config) int { return 600 }},
-	}
-	for _, tt := range tests {
-		t.Run("m"+tt.mode, func(t *testing.T) {
+	for _, mode := range []string{"", "full"} {
+		t.Run("m"+mode, func(t *testing.T) {
 			e := newEnv(t)
-			j, _ := e.trainMode(modeFields("anna", "woman", tt.mode))
+			j, _ := e.trainMode(modeFields("anna", "woman", mode))
 
 			card := e.card("anna")
-			assert.Equal(t, tt.wantMode, card["mode"])
+			assert.Equal(t, "full", card["mode"])
 			assert.Equal(t, 0, num(t, card, "rounds"))
-			assert.Equal(t, tt.steps(e.cfg), num(t, card, "steps"))
+			assert.Equal(t, e.cfg.Steps, num(t, card, "steps"))
 			assert.True(t, parseTime(t, j["created_at"]).Equal(parseTime(t, card["photos_at"])))
 			assert.False(t, e.previousOf("anna"))
-		})
-	}
-}
-
-func TestModes_ContinueCard(t *testing.T) {
-	tests := []struct {
-		name     string
-		oldMode  any
-		rounds   int
-		steps    int
-		wantMode string
-	}{
-		{"quick kept", "quick", 0, 600, "quick"},
-		{"full kept", "full", 2, 2000, "full"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			e := newEnv(t)
-			writePersonDisplay(t, e.cfg.LoraDir, "anna", baseZImage, "Аня")
-			e.setCard("anna", func(c map[string]any) {
-				c["mode"] = tt.oldMode
-				c["rounds"] = tt.rounds
-				c["steps"] = tt.steps
-			})
-
-			j, _ := e.trainMode(modeFields("anna", "woman", "continue"))
-
-			card := e.card("anna")
-			assert.Equal(t, tt.wantMode, card["mode"])
-			assert.Equal(t, tt.rounds+1, num(t, card, "rounds"))
-			assert.Equal(t, tt.steps+400, num(t, card, "steps"))
-			assert.Equal(t, "Аня", card["display_name"])
-			assert.True(t, parseTime(t, j["created_at"]).Equal(parseTime(t, card["photos_at"])))
-			assert.Equal(t, "lora-weights", e.loraContent("anna"))
-			assert.True(t, e.previousOf("anna"))
 		})
 	}
 }
@@ -574,12 +426,12 @@ func TestModes_RetrainCard(t *testing.T) {
 	assert.True(t, e.previousOf("anna"))
 }
 
-func TestModes_FailedContinueKeepsCurrent(t *testing.T) {
+func TestModes_FailedRetrainKeepsCurrent(t *testing.T) {
 	e := newEnv(t)
 	writePerson(t, e.cfg.LoraDir, "anna", "woman", baseZImage, 2000)
 	before := e.card("anna")
 
-	rec := e.post(modeFields("anna", "woman", "continue"), photos(t, 10))
+	rec := e.post(modeFields("anna", "woman", "retrain"), photos(t, 10))
 	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
 	j := decodeJob(t, rec)
 	e.waitStarted()
@@ -593,50 +445,43 @@ func TestModes_FailedContinueKeepsCurrent(t *testing.T) {
 }
 
 func TestModes_PreviousNotInLoraDir(t *testing.T) {
-	for _, mode := range []string{"continue", "retrain"} {
-		t.Run(mode, func(t *testing.T) {
-			e := newEnv(t)
-			writePerson(t, e.cfg.LoraDir, "anna", "woman", baseZImage, 2000)
+	e := newEnv(t)
+	writePerson(t, e.cfg.LoraDir, "anna", "woman", baseZImage, 2000)
 
-			e.trainMode(modeFields("anna", "woman", mode))
-			assert.Equal(t, []string{"anna.safetensors"}, e.safetensorsInLoraDir())
+	e.trainMode(modeFields("anna", "woman", "retrain"))
+	assert.Equal(t, []string{"anna.safetensors"}, e.safetensorsInLoraDir())
 
-			rec := e.rollback("anna")
-			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-			assert.Equal(t, []string{"anna.safetensors"}, e.safetensorsInLoraDir())
-		})
-	}
+	rec := e.rollback("anna")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, []string{"anna.safetensors"}, e.safetensorsInLoraDir())
 }
 
 func TestRollback_SwapsVersions(t *testing.T) {
 	e := newEnv(t)
 	writePersonDisplay(t, e.cfg.LoraDir, "anna", baseZImage, "Аня")
 	e.setCard("anna", func(c map[string]any) {
-		c["mode"] = "quick"
-		c["rounds"] = 1
-		c["steps"] = 600
+		c["mode"] = "full"
+		c["steps"] = 1200
 	})
 	oldCard := e.card("anna")
 
-	e.trainMode(modeFields("anna", "woman", "continue"))
+	e.trainMode(modeFields("anna", "woman", "retrain"))
 	newCard := e.card("anna")
 	require.Equal(t, "lora-weights", e.loraContent("anna"))
 
 	rec := e.rollback("anna")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, "lora-anna", e.loraContent("anna"))
-	assert.Equal(t, 600, num(t, e.card("anna"), "steps"))
-	assert.Equal(t, 1, num(t, e.card("anna"), "rounds"))
+	assert.Equal(t, 1200, num(t, e.card("anna"), "steps"))
 	assert.Equal(t, oldCard["mode"], e.card("anna")["mode"])
 	assert.Equal(t, "Аня", e.card("anna")["display_name"])
 	assert.True(t, e.previousOf("anna"))
-	assert.Equal(t, 600, num(t, e.peopleRaw()["anna"], "steps"))
+	assert.Equal(t, 1200, num(t, e.peopleRaw()["anna"], "steps"))
 
 	rec = e.rollback("anna")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, "lora-weights", e.loraContent("anna"))
 	assert.Equal(t, num(t, newCard, "steps"), num(t, e.card("anna"), "steps"))
-	assert.Equal(t, num(t, newCard, "rounds"), num(t, e.card("anna"), "rounds"))
 	assert.True(t, e.previousOf("anna"))
 }
 
@@ -656,6 +501,13 @@ func TestRollback_Errors(t *testing.T) {
 		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
 		assert.Equal(t, "no_previous", errorCode(t, rec))
 	})
+	t.Run("card without LoRA", func(t *testing.T) {
+		e := newEnv(t)
+		writePersonCard(t, e.cfg.LoraDir, "anna", "woman", baseZImage)
+		rec := e.rollback("anna")
+		require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+		assert.Equal(t, "not_found", errorCode(t, rec))
+	})
 	t.Run("unknown person", func(t *testing.T) {
 		e := newEnv(t)
 		rec := e.rollback("nobody")
@@ -665,8 +517,8 @@ func TestRollback_Errors(t *testing.T) {
 	t.Run("busy", func(t *testing.T) {
 		e := newEnv(t)
 		writePerson(t, e.cfg.LoraDir, "anna", "woman", baseZImage, 2000)
-		e.trainMode(modeFields("anna", "woman", "continue"))
-		rec := e.post(modeFields("anna", "woman", "continue"), photos(t, 10))
+		e.trainMode(modeFields("anna", "woman", "retrain"))
+		rec := e.post(modeFields("anna", "woman", "retrain"), photos(t, 10))
 		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
 		e.waitStarted()
 
@@ -680,7 +532,7 @@ func TestRollback_Errors(t *testing.T) {
 func TestModes_DeleteRemovesPrevious(t *testing.T) {
 	e := newEnv(t)
 	writePerson(t, e.cfg.LoraDir, "anna", "woman", baseZImage, 2000)
-	e.trainMode(modeFields("anna", "woman", "continue"))
+	e.trainMode(modeFields("anna", "woman", "retrain"))
 	require.True(t, e.previousOf("anna"))
 
 	rec := e.do(http.MethodDelete, "/api/train/people/anna", nil, "")
@@ -710,7 +562,7 @@ func TestModes_DeleteRemovesPrevious(t *testing.T) {
 func TestModes_RenameMovesPrevious(t *testing.T) {
 	e := newEnv(t)
 	writePerson(t, e.cfg.LoraDir, "anna", "woman", baseZImage, 2000)
-	e.trainMode(modeFields("anna", "woman", "continue"))
+	e.trainMode(modeFields("anna", "woman", "retrain"))
 
 	rec := e.rename("anna", `{"name":"maria"}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -730,19 +582,15 @@ func TestModes_RenameMovesPrevious(t *testing.T) {
 }
 
 func TestModes_RenameBusy(t *testing.T) {
-	for _, mode := range []string{"continue", "retrain"} {
-		t.Run(mode, func(t *testing.T) {
-			e := newEnv(t)
-			writePerson(t, e.cfg.LoraDir, "anna", "woman", baseZImage, 2000)
-			rec := e.post(modeFields("anna", "woman", mode), photos(t, 10))
-			require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
-			e.waitStarted()
+	e := newEnv(t)
+	writePerson(t, e.cfg.LoraDir, "anna", "woman", baseZImage, 2000)
+	rec := e.post(modeFields("anna", "woman", "retrain"), photos(t, 10))
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	e.waitStarted()
 
-			rn := e.rename("anna", `{"name":"maria"}`)
-			require.Equal(t, http.StatusConflict, rn.Code, rn.Body.String())
-			assert.Equal(t, "busy", errorCode(t, rn))
-			assert.FileExists(t, e.loraPath("anna"))
-			assert.NoFileExists(t, e.loraPath("maria"))
-		})
-	}
+	rn := e.rename("anna", `{"name":"maria"}`)
+	require.Equal(t, http.StatusConflict, rn.Code, rn.Body.String())
+	assert.Equal(t, "busy", errorCode(t, rn))
+	assert.FileExists(t, e.loraPath("anna"))
+	assert.NoFileExists(t, e.loraPath("maria"))
 }

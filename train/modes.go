@@ -11,32 +11,24 @@ import (
 )
 
 const (
-	modeFull     = "full"
-	modeQuick    = "quick"
-	modeContinue = "continue"
-	modeRetrain  = "retrain"
-
-	quickSteps    = 600
-	continueSteps = 400
-	newRepeats    = 3
-
-	newDatasetDir = "dataset_new"
+	modeFull    = "full"
+	modeRetrain = "retrain"
 )
 
-var modes = map[string]bool{"": true, modeFull: true, modeQuick: true, modeContinue: true, modeRetrain: true}
+var modes = map[string]bool{"": true, modeFull: true, modeRetrain: true}
 
 func replacesPerson(mode string) bool {
-	return mode == modeContinue || mode == modeRetrain
+	return mode == modeRetrain
 }
 
-func (m *Manager) modeSteps(mode string) int {
+func legacyMode(mode string) string {
 	switch mode {
-	case modeQuick:
-		return quickSteps
-	case modeContinue:
-		return continueSteps
+	case "continue":
+		return modeRetrain
+	case "quick":
+		return modeFull
 	}
-	return m.cfg.Steps
+	return mode
 }
 
 func (m *Manager) jobSteps(j *Job) int {

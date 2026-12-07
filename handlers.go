@@ -205,6 +205,6 @@ func (h *Handlers) features() []string {
 	if h.faceSwapAvailable != nil && h.faceSwapAvailable() {
 		out = append(out, "face_swap")
 	}
-	out = append(out, "download_stream")
+	out = append(out, "person_without_lora", "download_stream")
 	return out
 }

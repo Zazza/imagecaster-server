@@ -80,6 +80,8 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"bases": m.Bases()})
 	case p == "people" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, map[string]any{"people": m.people()})
+	case p == "people" && r.Method == http.MethodPost:
+		m.handleCreatePerson(w, r)
 	case strings.HasPrefix(p, "people/") && strings.HasSuffix(p, "/rename") && r.Method == http.MethodPost:
 		m.handleRenamePerson(w, r, strings.TrimSuffix(strings.TrimPrefix(p, "people/"), "/rename"))
 	case strings.HasPrefix(p, "people/") && strings.HasSuffix(p, "/rollback") && r.Method == http.MethodPost:
@@ -252,7 +254,7 @@ func (m *Manager) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	replace := replacesPerson(form.mode)
 	if replace {
 		pf, err := readPersonFile(m.personPath(form.name))
-		if err != nil || !fsutil.FileExists(filepath.Join(m.cfg.LoraDir, form.name+".safetensors")) {
+		if err != nil {
 			writeError(w, errf(http.StatusNotFound, "not_found", "person %q not found", form.name))
 			return
 		}
@@ -269,14 +271,9 @@ func (m *Manager) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trigger := form.name + "_" + form.gender
-	for _, d := range []string{datasetDir, newDatasetDir} {
-		if form.newPhotos == 0 && d == newDatasetDir {
-			continue
-		}
-		if err := writeCaptions(filepath.Join(dir, d), form.gender); err != nil {
-			writeError(w, errf(http.StatusInternalServerError, "internal", "write captions: %v", err))
-			return
-		}
+	if err := writeCaptions(filepath.Join(dir, datasetDir), form.gender); err != nil {
+		writeError(w, errf(http.StatusInternalServerError, "internal", "write captions: %v", err))
+		return
 	}
 
 	m.mu.Lock()
@@ -335,8 +332,8 @@ func (m *Manager) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	j := &Job{
 		ID: id, Client: form.client, ClientRef: form.clientRef, Name: form.name, Trigger: trigger,
 		Gender: form.gender, Base: form.base, DisplayName: form.display, DisplayReplace: form.displayReplace, Photos: form.photos + form.newPhotos,
-		NewPhotos: form.newPhotos, Mode: form.mode, Steps: m.modeSteps(form.mode), PhotosAt: form.photosAt, Status: status,
-		Progress: Progress{Steps: m.modeSteps(form.mode)}, CreatedAt: &now,
+		Mode: form.mode, Steps: m.cfg.Steps, PhotosAt: form.photosAt, Status: status,
+		Progress: Progress{Steps: m.cfg.Steps}, CreatedAt: &now,
 	}
 	m.jobs[id] = j
 	m.persist(j)
@@ -358,15 +355,93 @@ func validateForm(f submitForm) *httpError {
 		return errf(http.StatusBadRequest, "invalid_request", "base must be %s, %s, %s, %s or %s", baseZImage, baseMoss, baseSDXL, baseFlux2, baseFlux1)
 	}
 	if !modes[f.mode] {
-		return errf(http.StatusBadRequest, "invalid_request", "mode must be full, quick, continue or retrain")
+		return errf(http.StatusBadRequest, "invalid_request", "mode must be full or retrain")
 	}
-	if f.newPhotos > 0 && f.mode != modeContinue {
-		return errf(http.StatusBadRequest, "invalid_request", "new_photos only with mode=continue")
+	if f.newPhotos > 0 {
+		return errf(http.StatusBadRequest, "invalid_request", "new_photos is no longer supported: send all photos as photos")
 	}
-	if n := f.photos + f.newPhotos; n < minPhotos || n > maxPhotos {
+	if n := f.photos; n < minPhotos || n > maxPhotos {
 		return errf(http.StatusBadRequest, "invalid_request", "need %d-%d photos, got %d", minPhotos, maxPhotos, n)
 	}
 	return nil
+}
+
+func (m *Manager) handleCreatePerson(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name        string `json:"name"`
+		Gender      string `json:"gender"`
+		Base        string `json:"base"`
+		DisplayName string `json:"display_name"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxFieldBytes)).Decode(&body); err != nil {
+		writeError(w, errf(http.StatusBadRequest, "invalid_request", "expected JSON body {\"name\": ..., \"gender\": ...}: %v", err))
+		return
+	}
+	display, derr := normalizeDisplay(body.DisplayName)
+	if derr != nil {
+		writeError(w, errf(http.StatusBadRequest, "invalid_request", "%v", derr))
+		return
+	}
+	name := normalizeName(body.Name)
+	p, status, code := m.createPerson(name, strings.ToLower(body.Gender), body.Base, display)
+	switch status {
+	case http.StatusOK:
+		writeJSON(w, status, map[string]any{"person": p})
+	case http.StatusBadRequest:
+		writeError(w, errf(status, code, "name must be 2-32 characters: latin letters, digits, _; gender must be man, woman or person; base must be a known model base"))
+	case http.StatusConflict:
+		switch code {
+		case "busy":
+			writeError(w, errf(status, code, "person %q is already training", name))
+		case "display_taken":
+			writeError(w, errf(status, code, "display name %q is already used by another person", display))
+		default:
+			writeError(w, errf(status, code, "name %q is already used", name))
+		}
+	default:
+		writeError(w, errf(status, code, "cannot create person %q", name))
+	}
+}
+
+func (m *Manager) createPerson(name, gender, base, display string) (Person, int, string) {
+	if !nameRe.MatchString(name) || !genders[gender] || (base != "" && !knownBase(base)) {
+		return Person{}, http.StatusBadRequest, "invalid_request"
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, j := range m.jobs {
+		if j.Name == name && j.holdsName() {
+			return Person{}, http.StatusConflict, "busy"
+		}
+	}
+	if m.nameTakenLocked(name) {
+		return Person{}, http.StatusConflict, "name_taken"
+	}
+	if d, ok := m.displayFoldLocked(name); ok && !strings.EqualFold(d, display) {
+		return Person{}, http.StatusConflict, "name_taken"
+	}
+	display = m.canonicalDisplayLocked(display)
+	holder := m.displayHolderLocked(display, personBase(base), name)
+	if holder == "" {
+		holder = m.displayJobHolderLocked(display, personBase(base), name)
+	}
+	if clash := m.techNameClashLocked(display, name); clash != "" {
+		holder = clash
+	}
+	if holder != "" {
+		return Person{}, http.StatusConflict, "display_taken"
+	}
+	now := time.Now()
+	pf := personFile{Person: Person{Name: name, Trigger: name + "_" + gender, Gender: gender, Base: personBase(base), DisplayName: display, CreatedAt: &now}}
+	data, err := json.MarshalIndent(pf, "", "  ")
+	if err == nil {
+		err = fsutil.WriteFileAtomic(m.personPath(name), data, 0o644)
+	}
+	if err != nil {
+		log.Printf("[train] create person %s: %v", name, err)
+		return Person{}, http.StatusInternalServerError, "internal"
+	}
+	return pf.public(), http.StatusOK, ""
 }
 
 func (m *Manager) readUpload(w http.ResponseWriter, r *http.Request, dir string) (submitForm, *httpError) {
@@ -451,11 +526,10 @@ func (m *Manager) readPart(part *multipart.Part, dir string, f *submitForm, tota
 		return errf(http.StatusBadRequest, "invalid_request", "at most %d photos", maxPhotos)
 	}
 	if part.FormName() == "new_photos" {
-		nd := filepath.Join(dir, newDatasetDir)
-		if err := os.MkdirAll(nd, 0o700); err != nil {
-			return errf(http.StatusInternalServerError, "internal", "%v", err)
+		if _, err := io.Copy(io.Discard, part); err != nil {
+			return uploadErr(err)
 		}
-		return savePhoto(part, nd, f.newPhotos, total)
+		return nil
 	}
 	return savePhoto(part, filepath.Join(dir, datasetDir), f.photos, total)
 }

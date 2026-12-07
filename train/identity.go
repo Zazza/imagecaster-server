@@ -138,7 +138,7 @@ func (m *Manager) handleIdentity(w http.ResponseWriter, r *http.Request, name st
 		writeError(w, errf(http.StatusBadRequest, "invalid_request", "need %d-%d photos, got %d", minIdentityPhotos, maxPhotos, form.photos))
 		return
 	}
-	ident, err := b.FromImages(r.Context(), photoPaths(dir))
+	ident, err := b.FromImages(r.Context(), photoPaths(filepath.Join(dir, datasetDir)))
 	if errors.Is(err, faceswap.ErrTooFewFaces) {
 		writeError(w, errf(http.StatusBadRequest, "too_few_faces", "need at least %d photos with a clearly visible face: %v", faceswap.MinIdentityFaces, err))
 		return

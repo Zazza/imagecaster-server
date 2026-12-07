@@ -622,7 +622,7 @@ func TestMoss_ConfigUsesLocalFiles(t *testing.T) {
 	assert.Equal(t, true, onlyValue(t, doc, "cache_text_embeddings"))
 	assert.Equal(t, true, onlyValue(t, doc, "unload_text_encoder"))
 	assert.Empty(t, valuesOf(doc, "assistant_lora_path"))
-	assert.Empty(t, valuesOf(doc, "caption_dropout_rate"))
+	assert.Equal(t, []any{0.05}, valuesOf(doc, "caption_dropout_rate"))
 	assert.True(t, containsString(doc, "qfloat8"), "moss config must quantize to qfloat8")
 	res := valuesOf(doc, "resolution")
 	require.NotEmpty(t, res)

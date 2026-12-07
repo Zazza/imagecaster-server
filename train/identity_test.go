@@ -35,6 +35,17 @@ func (f *fakeIdentity) FromImages(_ context.Context, paths []string) (faceswap.I
 	if f.log != nil {
 		f.log.add("identity")
 	}
+	for _, p := range paths {
+		if _, err := os.Stat(p); err != nil {
+			f.mu.Lock()
+			f.paths = append([]string(nil), paths...)
+			f.mu.Unlock()
+			return faceswap.Identity{}, fmt.Errorf("identity photo %s is not on disk: %w", p, err)
+		}
+	}
+	if len(paths) == 0 {
+		return faceswap.Identity{}, fmt.Errorf("%w: 0 photos were passed to the face identity builder", faceswap.ErrTooFewFaces)
+	}
 	f.mu.Lock()
 	f.paths = append([]string(nil), paths...)
 	if len(paths) > 0 {
