@@ -66,3 +66,40 @@ func TestExtractZipStripRejectsZipSlip(t *testing.T) {
 	assert.Error(t, extractZipStrip(zp, filepath.Join(root, "dst"), 1))
 	assert.NoFileExists(t, filepath.Join(root, "evil.txt"))
 }
+
+func writeTgzSymlinkFile(t *testing.T, links map[string]string) string {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for name, target := range links {
+		require.NoError(t, tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeSymlink, Linkname: target}))
+	}
+	require.NoError(t, tw.Close())
+	require.NoError(t, gz.Close())
+	p := filepath.Join(t.TempDir(), "links.tar.gz")
+	require.NoError(t, os.WriteFile(p, buf.Bytes(), 0o644))
+	return p
+}
+
+func TestExtractTgzSymlinkInsideRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks unavailable")
+	}
+	root := filepath.Join(t.TempDir(), "dst")
+	p := writeTgzSymlinkFile(t, map[string]string{"share/terminfo/1/1178": "../a/adm1178"})
+	require.NoError(t, extractTgzStrip(p, root, 0))
+	got, err := os.Readlink(filepath.Join(root, "share", "terminfo", "1", "1178"))
+	require.NoError(t, err)
+	assert.Equal(t, "../a/adm1178", got)
+}
+
+func TestExtractTgzSymlinkRejectsEscape(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks unavailable")
+	}
+	root := t.TempDir()
+	p := writeTgzSymlinkFile(t, map[string]string{"x/evil": "../../evil", "abs": "/etc/passwd"})
+	assert.ErrorContains(t, extractTgzStrip(p, root, 0), "escapes target")
+	assert.NoFileExists(t, filepath.Join(filepath.Dir(root), "evil"))
+}

@@ -439,11 +439,12 @@ func extractTgzStrip(archive, root string, strip int) error {
 }
 
 func writeTarSymlink(root, dest, link string) error {
-	if filepath.IsAbs(link) || strings.Contains(filepath.ToSlash(link), "..") {
+	if filepath.IsAbs(link) {
 		return fmt.Errorf("tar symlink escapes target: %s -> %s", dest, link)
 	}
-	if _, err := safeJoin(root, filepath.Join(filepath.Dir(strings.TrimPrefix(dest, root)), link)); err != nil {
-		return err
+	resolved := filepath.Clean(filepath.Join(filepath.Dir(dest), filepath.FromSlash(link)))
+	if resolved != root && !strings.HasPrefix(resolved, root+string(os.PathSeparator)) {
+		return fmt.Errorf("tar symlink escapes target: %s -> %s", dest, link)
 	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return err
