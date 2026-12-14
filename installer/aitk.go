@@ -203,7 +203,7 @@ func venvPythonFor(venv, goos string) string {
 	return filepath.Join(venv, "bin", "python")
 }
 
-// installAitkTorch ставит скачанные колёса из локального каталога без сети;
+// installAitkTorch ставит скачанные колёса из локального каталога (--find-links), мелкие зависимости pip стянет с PyPI;
 // штамп в venv пропускает уже поставленный torch при Retry.
 func (inst *Installer) installAitkTorch(ctx context.Context, exec aitkExec, venvDir, venvPython, goos string, env []string, lb *process.RingBuffer) error {
 	stamp := filepath.Join(venvDir, ".torch-"+config.TorchVersion)
@@ -213,7 +213,7 @@ func (inst *Installer) installAitkTorch(ctx context.Context, exec aitkExec, venv
 	lb.Write("Installing torch " + config.TorchVersion + " from downloaded wheels")
 	wheels := inst.resolveTarget(config.EngineDirFor("train/wheels", goos))
 	args := []string{
-		"-m", "pip", "install", "--no-index", "--find-links", wheels,
+		"-m", "pip", "install", "--find-links", wheels,
 		"torch==" + config.TorchVersion,
 		"torchvision==" + config.TorchvisionVersion,
 		"torchaudio==" + config.TorchaudioVersion,

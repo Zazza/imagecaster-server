@@ -356,7 +356,7 @@ func TestAitkInstallFlow(t *testing.T) {
 	torch := calls[1]
 	assert.Equal(t, vpy, torch.name)
 	torchArgs := strings.Join(torch.args, " ")
-	assert.Contains(t, torchArgs, "--no-index", "torch wheels come from our own download, not the network")
+	assert.NotContains(t, torchArgs, "--no-index", "small torch dependencies are pulled from PyPI, not only our wheels")
 	assert.Contains(t, torchArgs, "--find-links "+filepath.Join(data, "train", "wheels-"+runtime.GOOS))
 	assert.Contains(t, torchArgs, "torch=="+config.TorchVersion)
 	assert.Contains(t, torchArgs, "torchvision==")
