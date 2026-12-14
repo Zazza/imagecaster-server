@@ -256,6 +256,8 @@ func componentRank(key string, cfg *config.Config) int {
 		return 0
 	case key == config.LlamaCppProcessKey:
 		return 2
+	case key == config.AitkProcessKey:
+		return 3
 	}
 	return 1
 }
@@ -266,6 +268,8 @@ func componentName(key string) string {
 		return "stable-diffusion.cpp"
 	case config.LlamaCppProcessKey:
 		return "llama.cpp"
+	case config.AitkProcessKey:
+		return "AI Toolkit"
 	}
 	return key
 }

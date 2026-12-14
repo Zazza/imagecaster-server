@@ -19,6 +19,7 @@ func LoadWithDir(path, dataDir string) (*Config, error) {
 			}
 			cfg.ApplyEnvOverrides()
 			cfg.ApplyInstallDefaults()
+			cfg.ApplyAitk()
 			cfg.ResolvePaths()
 			return &cfg, nil
 		}
@@ -43,6 +44,7 @@ func LoadWithDir(path, dataDir string) (*Config, error) {
 	cfg.MergeProcessEnvDefaults()
 	cfg.ApplyEnvOverrides()
 	cfg.ApplyInstallDefaults()
+	cfg.ApplyAitk()
 	cfg.ResolvePaths()
 	cfg.adoptOllamaProcess()
 	cfg.migrateLegacy()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"path/filepath"
+	"runtime"
 
 	"imagecaster-server/config"
 	"imagecaster-server/models"
@@ -38,18 +39,22 @@ func newTrainManager(cfg *config.Config, gate *Gate, sd *sdcpp.Facade, llm idleU
 		m.CancelRunning()
 	})
 	b := cfg.GetActiveBackend()
+	defaultPython := train.DefaultPythonFor(cfg.DataDir, runtime.GOOS)
+	defaultToolkit := train.DefaultToolkitFor(cfg.DataDir, runtime.GOOS)
 	m, err := train.New(train.Config{
-		Python:     cfg.Train.Python,
-		ToolkitDir: cfg.Train.ToolkitDir,
-		JobsDir:    filepath.Join(cfg.DataDir, "trainjobs"),
-		LoraDir:    loraDir,
-		Steps:      cfg.Train.Steps,
+		Python:            cfg.Train.Python,
+		ToolkitDir:        cfg.Train.ToolkitDir,
+		DefaultPython:     defaultPython,
+		DefaultToolkitDir: defaultToolkit,
+		JobsDir:           filepath.Join(cfg.DataDir, "trainjobs"),
+		LoraDir:           loraDir,
+		Steps:             cfg.Train.Steps,
 
 		ModelsDir:      b.ModelsDir,
 		TextEncoderDir: b.TextEncoderDir,
 		VAEDir:         b.VaeDir,
 		TrainDir:       models.TrainDir(b),
-	}, train.NewProcessRunner(cfg.Train.Python, cfg.Train.ToolkitDir), leaser)
+	}, train.NewProcessRunner(cfg.Train.Python, cfg.Train.ToolkitDir, defaultPython, defaultToolkit), leaser)
 	if err != nil {
 		log.Printf("[train] disabled: %v", err)
 		return nil

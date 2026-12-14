@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"imagecaster-server/config"
 	"imagecaster-server/textutil"
 	"sort"
 	"strings"
@@ -125,13 +126,16 @@ func (m InstallModel) View() string {
 func installOrder(statuses map[string]ComponentInstallStatus) []string {
 	var order []string
 	for k := range statuses {
-		if k != "llm" {
+		if k != "llm" && k != config.AitkProcessKey {
 			order = append(order, k)
 		}
 	}
 	sort.Strings(order)
 	if _, ok := statuses["llm"]; ok {
 		order = append(order, "llm")
+	}
+	if _, ok := statuses[config.AitkProcessKey]; ok {
+		order = append(order, config.AitkProcessKey)
 	}
 	return order
 }
@@ -142,6 +146,8 @@ func componentLabel(key string) string {
 		return "stable-diffusion.cpp"
 	case "llm":
 		return "llama.cpp"
+	case config.AitkProcessKey:
+		return "ai-toolkit"
 	default:
 		return key
 	}

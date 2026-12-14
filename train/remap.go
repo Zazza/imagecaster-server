@@ -45,7 +45,7 @@ func (m *Manager) remapQwenLora(ctx context.Context, j *Job) {
 		return
 	}
 	defer os.Remove(script)
-	if err := m.exec.RunCommand(ctx, m.cfg.Python, script, lora); err != nil {
+	if err := m.exec.RunCommand(ctx, m.effectivePython(), script, lora); err != nil {
 		log.Printf("[warn] %s: qwen lora remap failed, LoRA keeps ai-toolkit keys: %v", j.Name, err)
 	}
 }

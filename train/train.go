@@ -44,6 +44,11 @@ type Config struct {
 	LoraDir    string
 	Steps      int
 
+	// Дефолтные пути установки ai-toolkit: применяются, только когда
+	// ручная секция train пуста (train_wire.go кладёт их из cfg.DataDir).
+	DefaultPython     string
+	DefaultToolkitDir string
+
 	ModelsDir      string
 	TextEncoderDir string
 	VAEDir         string
@@ -198,14 +203,49 @@ func New(cfg Config, run Runner, lease Leaser) (*Manager, error) {
 	return m, nil
 }
 
+// DefaultPythonFor — venv-python установки по умолчанию: <data>/train/venv-<goos>.
+func DefaultPythonFor(dataDir, goos string) string {
+	venv := filepath.Join(dataDir, "train", "venv-"+goos)
+	if goos == "windows" {
+		return filepath.Join(venv, "Scripts", "python.exe")
+	}
+	return filepath.Join(venv, "bin", "python")
+}
+
+// DefaultToolkitFor — репозиторий ai-toolkit по умолчанию: <data>/train/ai-toolkit-<goos>.
+func DefaultToolkitFor(dataDir, goos string) string {
+	return filepath.Join(dataDir, "train", "ai-toolkit-"+goos)
+}
+
+// effectivePython/effectiveToolkit разрешают пути лениво на каждый вызов:
+// ручная секция train приоритетна, иначе дефолт установки инсталлятора.
+func (m *Manager) effectivePython() string {
+	if m.cfg.Python != "" {
+		return m.cfg.Python
+	}
+	return m.cfg.DefaultPython
+}
+
+func (m *Manager) effectiveToolkit() string {
+	if m.cfg.ToolkitDir != "" {
+		return m.cfg.ToolkitDir
+	}
+	return m.cfg.DefaultToolkitDir
+}
+
 func (m *Manager) Available() bool {
-	if m.cfg.Python == "" || m.cfg.ToolkitDir == "" || m.cfg.LoraDir == "" {
+	if m.cfg.LoraDir == "" {
 		return false
 	}
-	if st, err := os.Stat(m.cfg.Python); err != nil || st.IsDir() {
+	python := m.effectivePython()
+	toolkit := m.effectiveToolkit()
+	if python == "" || toolkit == "" {
 		return false
 	}
-	st, err := os.Stat(filepath.Join(m.cfg.ToolkitDir, "run.py"))
+	if st, err := os.Stat(python); err != nil || st.IsDir() {
+		return false
+	}
+	st, err := os.Stat(filepath.Join(toolkit, "run.py"))
 	return err == nil && !st.IsDir()
 }
 

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +34,9 @@ type Installer struct {
 	installMu        map[string]*sync.Mutex
 	ReleaseArtifacts func() ([]Artifact, error)
 	LlamaArtifacts   func() ([]Artifact, error)
+	AitkArtifacts    func() ([]Artifact, error)
+	FreeBytes        func(dir string) (uint64, error)
+	AitkExec         func(ctx context.Context, name string, args []string, env []string) error
 	OnProgress       func(key, progress string)
 	ctx              context.Context
 	cancel           context.CancelFunc
@@ -78,6 +82,9 @@ func NewInstaller(cfg *config.Config) *Installer {
 			if inst.isBackendProcess(key) && inst.getConfig(cfg.ActiveSD) != nil {
 				continue
 			}
+			if key == config.AitkProcessKey && !aitkSeedsHere() {
+				continue
+			}
 			s := &InstallStatus{Key: key}
 			s.Installed = inst.checkInstalled(pc.Install)
 			if s.Installed {
@@ -89,6 +96,12 @@ func NewInstaller(cfg *config.Config) *Installer {
 	}
 
 	return inst
+}
+
+// aitkSeedsHere — карточка ai-toolkit появляется в мастере только на
+// поддерживаемой платформе с NVIDIA; без GPU мастер остаётся чистым.
+func aitkSeedsHere() bool {
+	return config.AitkSupported(runtime.GOOS, runtime.GOARCH) && probeGPUKind() == GPUNvidia
 }
 
 func (inst *Installer) IsInstalled(key string) bool {
@@ -108,6 +121,9 @@ func (inst *Installer) installPlan() []string {
 	}
 	if pc, ok := inst.config.Process(config.LlamaCppProcessKey); ok && pc.AutoStart && pc.Install.Method != "" {
 		plan = append(plan, config.LlamaCppProcessKey)
+	}
+	if pc, ok := inst.config.Process(config.AitkProcessKey); ok && pc.Install.Method != "" && aitkSeedsHere() {
+		plan = append(plan, config.AitkProcessKey)
 	}
 	return plan
 }
@@ -315,13 +331,15 @@ func (inst *Installer) doInstall(ctx context.Context, key string, ic config.Inst
 	switch ic.Method {
 	case config.InstallRelease:
 		return inst.installRelease(ctx, key, ic, lb)
+	case config.InstallAitk:
+		return inst.installAitk(ctx, key, ic, lb)
 	}
 	return fmt.Errorf("unknown install method: %s", ic.Method)
 }
 
 func (inst *Installer) checkInstalled(ic config.InstallConfig) bool {
 	switch ic.Method {
-	case config.InstallRelease:
+	case config.InstallRelease, config.InstallAitk:
 		return ic.Target != "" && inst.releaseInstalled(ic)
 	}
 	return false

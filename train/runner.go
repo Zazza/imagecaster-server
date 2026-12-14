@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -34,13 +35,34 @@ var progressRe = regexp.MustCompile(`(\d+)/(\d+) \[`)
 type processRunner struct {
 	python     string
 	toolkitDir string
+	defaults   []string
 }
 
-func NewProcessRunner(python, toolkitDir string) Runner {
-	return &processRunner{python: python, toolkitDir: toolkitDir}
+// NewProcessRunner принимает опциональную пару дефолтов (venv-python,
+// ai-toolkit из папки данных): пустые ручные пути разрешаются лениво при Run.
+func NewProcessRunner(python, toolkitDir string, defaults ...string) Runner {
+	return &processRunner{python: python, toolkitDir: toolkitDir, defaults: defaults}
+}
+
+func (p *processRunner) resolve() (string, string, error) {
+	python, toolkit := p.python, p.toolkitDir
+	if python == "" && len(p.defaults) > 0 {
+		python = p.defaults[0]
+	}
+	if toolkit == "" && len(p.defaults) > 1 {
+		toolkit = p.defaults[1]
+	}
+	if python == "" || toolkit == "" {
+		return "", "", errors.New("train: python or toolkit dir is not set")
+	}
+	return python, toolkit, nil
 }
 
 func (p *processRunner) Run(ctx context.Context, spec RunSpec, progress func(step, steps int)) error {
+	python, toolkitDir, err := p.resolve()
+	if err != nil {
+		return err
+	}
 	launcher := filepath.Join(spec.WorkDir, launcherName)
 	if err := os.WriteFile(launcher, launcherScript, 0o644); err != nil {
 		return fmt.Errorf("write trainer launcher: %w", err)
@@ -48,8 +70,8 @@ func (p *processRunner) Run(ctx context.Context, spec RunSpec, progress func(ste
 	if err := os.WriteFile(filepath.Join(spec.WorkDir, memoryScriptName), memoryScript, 0o644); err != nil {
 		return fmt.Errorf("write trainer memory helper: %w", err)
 	}
-	cmd := exec.CommandContext(ctx, p.python, launcher, p.toolkitDir, spec.ConfigPath, spec.LocalPath)
-	cmd.Dir = p.toolkitDir
+	cmd := exec.CommandContext(ctx, python, launcher, toolkitDir, spec.ConfigPath, spec.LocalPath)
+	cmd.Dir = toolkitDir
 	cmd.Env = append(os.Environ(), "PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True", "PYTHONUNBUFFERED=1")
 	process.SetPlatformProcAttr(cmd)
 	cmd.Cancel = func() error { return process.PlatformKill(cmd.Process.Pid, nil) }
