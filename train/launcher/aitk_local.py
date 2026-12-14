@@ -19,6 +19,14 @@ from toolkit.models.v2 import _mixin
 from toolkit.models.v2.text_encoders.qwen3 import Qwen3TextEncoder
 from toolkit.models.v2.vae.autoencoder_kl import KLVAE
 
+try:
+    from extensions_built_in.diffusion_models.qwen_image_2.src.text_encoder import QwenImage21TextEncoder
+    from extensions_built_in.diffusion_models.qwen_image_2.src.vae import AutoencoderKLQwenImage21
+except ImportError as exc:
+    print(f"aitk_local: qwen_image_2 import unavailable: {exc}", flush=True)
+    QwenImage21TextEncoder = None
+    AutoencoderKLQwenImage21 = None
+
 te_file = local.get("te")
 vae_file = local.get("vae")
 vae_config = None
@@ -56,6 +64,12 @@ if te_file:
     local_loader(Qwen3TextEncoder, "load", te_file)
 if vae_file:
     local_loader(KLVAE, "load_model", vae_file)
+if te_file and QwenImage21TextEncoder is not None:
+    # qwen_image_2 arch calls load_model(base, dtype=..., subfolder="text_encoder")
+    local_loader(QwenImage21TextEncoder, "load_model", te_file)
+if vae_file and AutoencoderKLQwenImage21 is not None:
+    # qwen_image_2 arch calls load(base, **component_load_kwargs("vae"))
+    local_loader(AutoencoderKLQwenImage21, "load", vae_file)
 
 def flux1_local(aio, cfg_dir):
     import torch

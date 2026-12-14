@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	zImage = "Z-Image"
-	moss   = "Moss-Image"
-	sdxl   = "SDXL"
-	flux2  = "Flux.2"
+	zImage    = "Z-Image"
+	moss      = "Moss-Image"
+	sdxl      = "SDXL"
+	flux2     = "Flux.2"
+	qwenImage = "Qwen-Image"
 
 	zimageCheckpoint = "z_image_turbo_bf16.safetensors"
 	zimageAdapter    = "zimage_turbo_training_adapter_v2.safetensors"
@@ -37,9 +38,13 @@ const (
 	sdxlPhoton     = "photon_v1.safetensors"
 
 	fluxCheckpoint = "flux-2-klein-4b.safetensors"
+
+	qwenCheckpoint = "qwen_image_2.1_int8_convrot.safetensors"
+	qwenTextEnc    = "qwen3vl_8b_int8_convrot.safetensors"
+	qwenVAE        = "qwen_image_2.1_vae_bf16.safetensors"
 )
 
-var allBases = []string{zImage, moss, sdxl, flux2}
+var allBases = []string{zImage, moss, sdxl, flux2, qwenImage}
 
 func setModelDirs(t *testing.T, cfg *Config, root string) {
 	t.Helper()
@@ -74,6 +79,12 @@ func baseFiles(cfg Config, base string) []string {
 			filepath.Join(cfg.ModelsDir, fluxCheckpoint),
 			filepath.Join(cfg.TextEncoderDir, qwen3TextEnc),
 			filepath.Join(cfg.VAEDir, vaeKlein),
+		}
+	case qwenImage:
+		return []string{
+			filepath.Join(cfg.ModelsDir, qwenCheckpoint),
+			filepath.Join(cfg.TextEncoderDir, qwenTextEnc),
+			filepath.Join(cfg.VAEDir, qwenVAE),
 		}
 	}
 	panic("unknown base " + base)
@@ -310,7 +321,7 @@ func TestBases_OrderAndFiltering(t *testing.T) {
 		bases []string
 		want  []string
 	}{
-		{"all", []string{flux2, sdxl, moss, zImage}, allBases},
+		{"all", []string{flux2, sdxl, moss, zImage, qwenImage}, allBases},
 		{"nothing", nil, nil},
 		{"only Z-Image", []string{zImage}, []string{zImage}},
 		{"only Moss", []string{moss}, []string{moss}},
@@ -318,6 +329,8 @@ func TestBases_OrderAndFiltering(t *testing.T) {
 		{"only Flux.2", []string{flux2}, []string{flux2}},
 		{"Flux.2 and Z-Image", []string{flux2, zImage}, []string{zImage, flux2}},
 		{"SDXL and Moss", []string{sdxl, moss}, []string{moss, sdxl}},
+		{"only Qwen-Image", []string{qwenImage}, []string{qwenImage}},
+		{"Qwen-Image and Z-Image", []string{qwenImage, zImage}, []string{zImage, qwenImage}},
 		{"no Z-Image", []string{moss, sdxl, flux2}, []string{moss, sdxl, flux2}},
 	}
 	for _, tt := range tests {
@@ -382,6 +395,37 @@ func TestBases_MossAvailability(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			e := startEnv(t, mossConfig(t, tt.files), nil)
+			e.assertBases(tt.want)
+		})
+	}
+}
+
+func TestBases_QwenAvailability(t *testing.T) {
+	tests := []struct {
+		name       string
+		checkpoint bool
+		textEnc    bool
+		vae        bool
+		want       []string
+	}{
+		{"all files", true, true, true, []string{qwenImage}},
+		{"no checkpoint", false, true, true, nil},
+		{"no text encoder", true, false, true, nil},
+		{"no vae", true, true, false, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := emptyConfig(t)
+			if tt.checkpoint {
+				touch(t, filepath.Join(cfg.ModelsDir, qwenCheckpoint))
+			}
+			if tt.textEnc {
+				touch(t, filepath.Join(cfg.TextEncoderDir, qwenTextEnc))
+			}
+			if tt.vae {
+				touch(t, filepath.Join(cfg.VAEDir, qwenVAE))
+			}
+			e := startEnv(t, cfg, nil)
 			e.assertBases(tt.want)
 		})
 	}
@@ -634,6 +678,41 @@ func TestMoss_ConfigUsesLocalFiles(t *testing.T) {
 	e.finishJob(s.job.ID())
 }
 
+func TestQwen_ConfigUsesLocalFiles(t *testing.T) {
+	cfg := configWith(t, qwenImage)
+	e := startEnv(t, cfg, nil)
+	s := e.startJob(baseFields("anna", "woman", qwenImage))
+	doc := s.doc
+
+	assert.Equal(t, qwenImage, s.base)
+	assertJobFiles(t, s)
+	assertNoRemoteWeights(t, s)
+	assert.NotContains(t, s.raw, "Qwen/Qwen-Image-2.1")
+	assert.Equal(t, "qwen_image_2", onlyValue(t, doc, "arch"))
+	assert.Equal(t, filepath.Join(cfg.ModelsDir, qwenCheckpoint), onlyValue(t, doc, "name_or_path"))
+	assert.Empty(t, valuesOf(doc, "te_name_or_path"))
+	assert.Empty(t, valuesOf(doc, "vae_path"))
+	assert.Empty(t, valuesOf(doc, "assistant_lora_path"))
+	assert.Equal(t, true, onlyValue(t, doc, "quantize"))
+	assert.Equal(t, true, onlyValue(t, doc, "quantize_te"))
+	assert.Equal(t, []any{"convrot8"}, valuesOf(doc, "qtype"))
+	assert.Equal(t, []any{"convrot8"}, valuesOf(doc, "qtype_te"))
+	assert.False(t, containsString(doc, "qfloat8"), "qwen config must keep the shipped convrot8 quantization")
+	assert.Equal(t, true, onlyValue(t, doc, "cache_text_embeddings"))
+	assert.Equal(t, true, onlyValue(t, doc, "unload_text_encoder"))
+	res := valuesOf(doc, "resolution")
+	require.NotEmpty(t, res)
+	for _, r := range res {
+		assert.Equal(t, []int{768}, ints(r))
+	}
+	assert.Equal(t, map[string]any{
+		"te":  filepath.Join(cfg.TextEncoderDir, qwenTextEnc),
+		"vae": filepath.Join(cfg.VAEDir, qwenVAE),
+	}, s.local)
+	assert.Equal(t, qwenImage, jobBase(t, e.get("/api/train/jobs/"+s.job.ID())))
+	e.finishJob(s.job.ID())
+}
+
 func TestBase_RelativeDirsBecomeAbsolute(t *testing.T) {
 	root := t.TempDir()
 	cfg := testConfig(t)
@@ -664,12 +743,16 @@ func TestBase_RelativeDirsBecomeAbsolute(t *testing.T) {
 			"name_or_path": filepath.Join(root, "checkpoints", fluxCheckpoint),
 			"vae_path":     filepath.Join(root, "vae", vaeKlein),
 		},
+		qwenImage: {
+			"name_or_path": filepath.Join(root, "checkpoints", qwenCheckpoint),
+		},
 	}
 	locals := map[string]map[string]any{
-		zImage: {"te": filepath.Join(root, "text_encoders", qwen3TextEnc), "vae": filepath.Join(root, "vae", aeVAE)},
-		moss:   {},
-		sdxl:   {},
-		flux2:  {"te": filepath.Join(root, "text_encoders", qwen3TextEnc)},
+		zImage:    {"te": filepath.Join(root, "text_encoders", qwen3TextEnc), "vae": filepath.Join(root, "vae", aeVAE)},
+		moss:      {},
+		sdxl:      {},
+		flux2:     {"te": filepath.Join(root, "text_encoders", qwen3TextEnc)},
+		qwenImage: {"te": filepath.Join(root, "text_encoders", qwenTextEnc), "vae": filepath.Join(root, "vae", qwenVAE)},
 	}
 	for i, base := range allBases {
 		s := e.startJob(baseFields("p"+strings.Repeat("x", i+1), "woman", base))
@@ -733,7 +816,7 @@ func TestMoss_PersonCarriesBase(t *testing.T) {
 
 func TestBase_PeopleListMixesBases(t *testing.T) {
 	e := startEnv(t, configWith(t, allBases...), nil)
-	names := map[string]string{zImage: "anna", moss: "boris", sdxl: "clara", flux2: "dmitry"}
+	names := map[string]string{zImage: "anna", moss: "boris", sdxl: "clara", flux2: "marat", qwenImage: "eva"}
 	for _, base := range allBases {
 		j, _, _ := e.trainedConfig(baseFields(names[base], "person", base))
 		e.finishJob(j.ID())
@@ -743,7 +826,7 @@ func TestBase_PeopleListMixesBases(t *testing.T) {
 	for _, p := range e.people() {
 		got[p.Name] = p.Base
 	}
-	assert.Equal(t, map[string]string{"anna": zImage, "boris": moss, "clara": sdxl, "dmitry": flux2}, got)
+	assert.Equal(t, map[string]string{"anna": zImage, "boris": moss, "clara": sdxl, "marat": flux2, "eva": qwenImage}, got)
 }
 
 func rewriteJSON(t *testing.T, path string, edit func(map[string]any)) {
@@ -801,6 +884,7 @@ func TestBase_FilesGoneBeforeStartFailsJob(t *testing.T) {
 		{moss, zImage, func(cfg Config) string { return filepath.Join(cfg.ModelsDir, mossCheckpoint) }},
 		{sdxl, zImage, func(cfg Config) string { return filepath.Join(cfg.ModelsDir, sdxlJuggernaut) }},
 		{flux2, zImage, func(cfg Config) string { return filepath.Join(cfg.ModelsDir, fluxCheckpoint) }},
+		{qwenImage, zImage, func(cfg Config) string { return filepath.Join(cfg.ModelsDir, qwenCheckpoint) }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.base, func(t *testing.T) {

@@ -97,6 +97,21 @@ func mossBlock(checkpoint, textEncoder, vae string) modelBlock {
 	}
 }
 
+func qwenImage2Block(checkpoint string) modelBlock {
+	return modelBlock{
+		model: `        arch: qwen_image_2
+        name_or_path: ` + yamlQuote(checkpoint) + `
+        quantize: true
+        quantize_te: true
+        qtype: convrot8
+        qtype_te: convrot8
+        low_vram: true
+`,
+		datasetExtra: "          cache_text_embeddings: true\n",
+		trainExtra:   "        unload_text_encoder: true\n",
+	}
+}
+
 func kleinBlock(checkpoint, vae string) modelBlock {
 	return modelBlock{
 		model: `        arch: flux2_klein_4b

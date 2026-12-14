@@ -13,6 +13,7 @@ const (
 	baseSDXL   = "SDXL"
 	baseFlux2  = "Flux.2"
 	baseFlux1  = "Flux.1"
+	baseQwen   = "Qwen-Image"
 
 	fileQwen3TE  = "qwen_3_4b.safetensors"
 	fileKleinVAE = "flux2-klein-vae.safetensors"
@@ -98,6 +99,17 @@ var trainBases = []baseSpec{
 				return modelBlock{}, localFiles{}, err
 			}
 			return flux1Block(dir), localFiles{AIO: p[0], Config: dir}, nil
+		},
+	},
+	{
+		name: baseQwen,
+		needs: []need{
+			{dirModels, []string{"qwen_image_2.1_int8_convrot.safetensors"}},
+			{dirTextEncoder, []string{"qwen3vl_8b_int8_convrot.safetensors"}},
+			{dirVAE, []string{"qwen_image_2.1_vae_bf16.safetensors"}},
+		},
+		build: func(p []string, _ string) (modelBlock, localFiles, error) {
+			return qwenImage2Block(p[0]), localFiles{TE: p[1], VAE: p[2]}, nil
 		},
 	},
 }
