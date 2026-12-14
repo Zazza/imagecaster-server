@@ -143,6 +143,7 @@ type IdentityBuilder interface {
 type Manager struct {
 	cfg   Config
 	run   Runner
+	exec  CommandRunner
 	lease Leaser
 	ident IdentityBuilder
 
@@ -183,6 +184,7 @@ func New(cfg Config, run Runner, lease Leaser) (*Manager, error) {
 	m := &Manager{
 		cfg:    cfg,
 		run:    run,
+		exec:   execCommandRunner{},
 		lease:  lease,
 		jobs:   map[string]*Job{},
 		wake:   make(chan struct{}, 1),
@@ -580,7 +582,11 @@ func (m *Manager) train(ctx context.Context, j *Job) error {
 	if _, err := os.Stat(spec.OutputPath); err != nil {
 		return &codedError{code: "no_output", err: errors.New("trainer finished without a LoRA file")}
 	}
-	return m.installPerson(j, spec.OutputPath, ident)
+	if err := m.installPerson(j, spec.OutputPath, ident); err != nil {
+		return err
+	}
+	m.remapQwenLora(ctx, j)
+	return nil
 }
 
 func (m *Manager) installPerson(j *Job, output string, ident *faceswap.Identity) error {
